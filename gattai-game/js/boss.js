@@ -18,7 +18,7 @@ window.BossBattle = (() => {
   ];
   const TIMEOUT_LINE = '待ちくたびれたぞ…終わりにしよう';
   const KO_LINE = 'まだまだだな';
-  const SPECIALS = ['ラスボス・インパクト', '超絶！顔面アタック', 'ファイナル・ドーン', 'おしまいビーム'];
+  const SPECIALS = ['ファイナル・ドーン！！'];
   const MOVES = {
     punch: { dur: 260, hitAt: 110, range: 62, dmg: [5, 7], push: 10 },
     kick: { dur: 420, hitAt: 200, range: 78, dmg: [8, 11], push: 16 },
