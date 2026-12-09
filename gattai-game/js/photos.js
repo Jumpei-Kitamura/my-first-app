@@ -150,5 +150,79 @@ window.PhotoStore = (() => {
     return false;
   }
 
-  return { SLOTS, MAX_PER_SLOT, all, add, remove, restore, clearAll, persist };
+  // ---- 写真セット（管理者のPCで書き出し → 遊ぶ人の端末で読み込み） ----
+  // 中身は JSON 1つ。切り抜き済みの画像と当たり判定の形だけを入れ、元の写真（背景つき）は入れない
+  const SET_TYPE = 'gattai-photo-set';
+  const SET_VERSION = 1;
+  const IMAGE_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
+
+  class SetError extends Error {}
+
+  const toDataUrl = blob => new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(blob);
+  });
+  async function fromDataUrl(url) {
+    const res = await fetch(url);
+    return res.blob();
+  }
+
+  // 戻り値: { blob（書き出すファイル）, count }
+  async function exportSet() {
+    const bySlot = await all();
+    const photos = [];
+    for (const s of SLOTS) {
+      for (const r of bySlot[s.id]) {
+        photos.push({
+          slot: s.id,
+          kind: r.kind || null,
+          hull: r.cut ? r.hull : null,
+          image: await toDataUrl(r.cut || r.blob),
+        });
+      }
+    }
+    const json = JSON.stringify({ type: SET_TYPE, version: SET_VERSION, createdAt: new Date().toISOString(), photos });
+    return { blob: new Blob([json], { type: 'application/json' }), count: photos.length };
+  }
+
+  function validHull(h) {
+    return Array.isArray(h) && h.length >= 3 && h.length <= 64
+      && h.every(p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite));
+  }
+
+  // 端末の写真をすべて入れ替える。戻り値: 読み込んだ枚数
+  async function importSet(file) {
+    let data;
+    try { data = JSON.parse(await file.text()); } catch (_) { throw new SetError('写真セットのファイルではないようです'); }
+    if (!data || data.type !== SET_TYPE || !Array.isArray(data.photos)) throw new SetError('写真セットのファイルではないようです');
+    if (data.version > SET_VERSION) throw new SetError('新しい形式の写真セットです。ゲームを再読み込みしてからもう一度ためしてください');
+    const slotIds = new Set(SLOTS.map(s => s.id));
+    const perSlot = {};
+    const rows = [];
+    for (const p of data.photos) {
+      if (!p || !slotIds.has(p.slot) || typeof p.image !== 'string' || !IMAGE_RE.test(p.image)) continue;
+      if ((perSlot[p.slot] = (perSlot[p.slot] || 0) + 1) > MAX_PER_SLOT) continue;
+      const blob = await fromDataUrl(p.image);
+      const cut = validHull(p.hull);
+      rows.push({
+        slot: p.slot,
+        kind: p.kind === 'face' || p.kind === 'whole' ? p.kind : null,
+        blob,
+        cut: cut ? blob : null,
+        hull: cut ? p.hull : null,
+        createdAt: Date.now(),
+      });
+    }
+    if (!rows.length && data.photos.length) throw new SetError('写真を読み取れませんでした');
+    // 消してから入れるのを1つのトランザクションで行い、途中で失敗しても元の写真が残るようにする
+    await tx('readwrite', (s) => {
+      s.clear();
+      for (const row of rows) s.add(row);
+    });
+    return rows.length;
+  }
+
+  return { SLOTS, MAX_PER_SLOT, all, add, remove, restore, clearAll, persist, exportSet, importSet, SetError };
 })();

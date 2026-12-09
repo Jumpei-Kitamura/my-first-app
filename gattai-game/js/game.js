@@ -10,6 +10,11 @@ window.Game = (() => {
   const WARN_Y = LINE_Y + 70; // ここまで積み上がったら警告を出し始める
   const OVER_LIMIT_MS = 2000; // ラインを超えて滞留できる時間（ゲーム内時間）
   const DROP_COOLDOWN_MS = 500;
+  // フリック: 離す直前 FLICK_WINDOW_MS の指の速さで飛ばす。FLICK_MIN 未満ならそっと離した扱いで真下に落とす
+  const FLICK_WINDOW_MS = 90;
+  const FLICK_MIN = 0.5;   // 論理px/ms
+  const FLICK_GAIN = 0.55; // 指の速さ → ピースの速さ（px/ステップ）
+  const FLICK_MAX = 14;    // 飛ばす速さの上限（壁を突き抜けない程度）
 
   // 段階1〜6。色相を離して、写真のときも縁取りとバッジで見分けられるようにする
   const STAGES = [
@@ -26,8 +31,9 @@ window.Game = (() => {
   const FINAL_BONUS = 50;                    // 段階6どうしが消えたときのボーナス
 
   // ---- ぷるぷる（見た目だけの伸び縮み。当たり判定は丸のまま） ----
-  // 強さ: 0=なし / 1=よわめ / 1.6=つよめ。ホームで切り替えて localStorage に保存する
-  const JELLY_LEVELS = { off: 0, weak: 1, strong: 1.6 };
+  // 強さ: 0=なし / 1=よわめ / 2.2=つよめ。ホームで切り替えて localStorage に保存する
+  // つよめは揺れ幅だけでなく、小さな衝撃でも揺れ、長く揺れ続ける（減衰を弱める）
+  const JELLY_LEVELS = { off: 0, weak: 1, strong: 2.2 };
   let jellyMode = localStorage.getItem('gattai-jelly') || 'weak';
   if (!(jellyMode in JELLY_LEVELS)) jellyMode = 'weak';
   const jellyPower = () => JELLY_LEVELS[jellyMode];
@@ -68,6 +74,7 @@ window.Game = (() => {
     return {
       unlock,
       drop: () => tone(220, 0.08, 'triangle', 0.08, 0, 0.6),
+      fling: () => tone(520, 0.14, 'sine', 0.1, 0, 0.45), // はじいて飛ばしたとき（ひゅん）
       merge: stage => {
         const base = 330 * Math.pow(1.19, stage); // 段階が上がるほど高い音
         tone(base, 0.12, 'square', 0.07);
@@ -199,7 +206,7 @@ window.Game = (() => {
   let state = 'stopped'; // stopped / playing / boss / over
   let session = 0;       // start/stop ごとに増やし、古い非同期処理を無効にする
   let images = { boss: [] };
-  let hintShown = !localStorage.getItem('gattai-hint-done');
+  let hintShown = !localStorage.getItem('gattai-hint-done-v2');
   let best = Number(localStorage.getItem('gattai-best') || 0);
   let bestAtStart = best;
   bestEl.textContent = best;
@@ -316,6 +323,7 @@ window.Game = (() => {
         startBossEvent(now);
         break; // 残りの合体はボス戦のあとで
       }
+      shockJelly(x, y, STAGES[stage].r * 3.5);
       const p = createPiece(makeSpec(stage + 1), x, y);
       p.popAt = now;
       p.jellyV = -0.06; // 生まれた瞬間にぽよんと伸びる
@@ -374,13 +382,36 @@ window.Game = (() => {
       if (!power) { p.jelly = p.jellyV = 0; continue; }
       const soft = 1.5 - p.stage * 0.17;  // 小さい段階ほどよく揺れる（1.33〜0.48）
       const hit = Math.abs(dvy) - 0.6 * Math.abs(dvx);
-      if (Math.abs(hit) > 0.8) p.jellyV += hit * 0.012 * soft;
+      if (Math.abs(hit) > 0.8 / power) p.jellyV += hit * 0.012 * soft; // 強いほど小さな衝撃でも揺れる
       const k = 0.09 + (MAX_STAGE - p.stage) * 0.012; // 小さいほど速く揺れる
-      p.jellyV += -k * p.jelly - 0.12 * p.jellyV;
+      p.jellyV += -k * p.jelly - (0.12 / Math.sqrt(power)) * p.jellyV; // 強いほど長く揺れる
       p.jelly += p.jellyV;
-      p.jelly = Math.max(-0.22, Math.min(0.22, p.jelly)); // 強さは描画時に掛ける
+      p.jelly = Math.max(-0.28, Math.min(0.28, p.jelly)); // 強さは描画時に掛ける
     }
   }
+  // 合体の衝撃で、まわりのピースも近いほど大きくぷるんとさせる
+  function shockJelly(x, y, radius) {
+    if (!jellyPower()) return;
+    for (const p of pieces) {
+      const d = Math.hypot(p.position.x - x, p.position.y - y);
+      if (d < radius) p.jellyV += 0.05 * (1 - d / radius) * (1.5 - p.stage * 0.17);
+    }
+  }
+  // 構えているピース（まだ物理の外）の揺れ。指で左右に振ると横に伸び、ばねで戻る
+  let held = { jelly: 0, jellyV: 0, lastX: null };
+  function updateHeldJelly(x) {
+    const power = jellyPower();
+    if (!power) { held.jelly = held.jellyV = 0; held.lastX = x; return; }
+    if (held.lastX !== null) held.jellyV += Math.min(Math.abs(x - held.lastX), 30) * 0.0025;
+    held.lastX = x;
+    held.jellyV += -0.12 * held.jelly - (0.12 / Math.sqrt(power)) * held.jellyV;
+    held.jelly = Math.max(-0.28, Math.min(0.28, held.jelly + held.jellyV));
+  }
+  function heldSquash() {
+    const j = held.jelly * jellyPower();
+    return [Math.min(1 + j, 1.6), Math.max(1 - j, 0.5)];
+  }
+
   // 描画用の伸び縮み倍率 [横, 縦]
   function squash(p, now) {
     const power = jellyPower();
@@ -394,7 +425,7 @@ window.Game = (() => {
       sx *= 1 + (0.22 + wob) * e * Math.min(power, 1.4);
       sy *= 1 - (0.32 + wob) * e * Math.min(power, 1.4);
     }
-    return [Math.min(sx, 1.5), Math.max(sy, 0.55)]; // 写真の顔がわからなくなるほどはつぶさない
+    return [Math.min(sx, 1.6), Math.max(sy, 0.5)]; // 写真の顔がわからなくなるほどはつぶさない
   }
 
   // ---- ゲームオーバー判定（ゲーム内時間で計る） ----
@@ -427,6 +458,29 @@ window.Game = (() => {
     const rect = canvas.getBoundingClientRect();
     return (clientX - rect.left) / scale;
   }
+  function toLogicalY(clientY) {
+    const rect = canvas.getBoundingClientRect();
+    return (clientY - rect.top) / scale;
+  }
+  // 指の軌跡（直近だけ）。離した瞬間の速さと向きを出すのに使う
+  let trail = [];
+  function track(e) {
+    const t = e.timeStamp;
+    trail.push({ t, x: toLogicalX(e.clientX), y: toLogicalY(e.clientY) });
+    trail = trail.filter(s => t - s.t <= FLICK_WINDOW_MS);
+  }
+  // 速さが足りなければ null（真下に落とす）。上向きの分は無視する
+  function flickVelocity() {
+    if (trail.length < 2) return null;
+    const a = trail[0], b = trail[trail.length - 1];
+    const dt = b.t - a.t;
+    if (dt < 8) return null;
+    const vx = (b.x - a.x) / dt, vy = Math.max(0, (b.y - a.y) / dt);
+    const speed = Math.hypot(vx, vy);
+    if (speed < FLICK_MIN) return null;
+    const k = Math.min(speed * FLICK_GAIN * STEP, FLICK_MAX) / speed;
+    return { x: vx * k, y: vy * k };
+  }
   function clampAim(x) {
     const r = STAGES[current.stage - 1].r;
     const sh = shapeFor(current.img, current.stage);
@@ -438,13 +492,24 @@ window.Game = (() => {
     Sfx.unlock();
     canvas.setPointerCapture(e.pointerId);
     aimX = toLogicalX(e.clientX);
+    trail = [];
+    track(e);
   });
-  canvas.addEventListener('pointermove', (e) => { if (e.isPrimary) aimX = toLogicalX(e.clientX); });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!e.isPrimary) return;
+    aimX = toLogicalX(e.clientX);
+    // まとめて届いた途中の点も使うと、速いフリックの速さが正確になる
+    const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
+    (evs.length ? evs : [e]).forEach(track);
+  });
   canvas.addEventListener('pointerup', (e) => {
     if (!e.isPrimary) return;
     aimX = toLogicalX(e.clientX);
-    drop();
+    track(e);
+    drop(flickVelocity());
+    trail = [];
   });
+  canvas.addEventListener('pointercancel', () => { trail = []; });
   window.addEventListener('keydown', (e) => {
     if (state !== 'playing') return;
     Sfx.unlock();
@@ -456,17 +521,28 @@ window.Game = (() => {
   function canDrop(now) {
     return state === 'playing' && now - lastDropAt > DROP_COOLDOWN_MS;
   }
-  function drop() {
+  function drop(fling = null) {
     const now = performance.now();
     if (!canDrop(now)) return;
-    createPiece(current, clampAim(aimX), DROP_Y);
-    Sfx.drop();
+    const p = createPiece(current, clampAim(aimX), DROP_Y);
+    if (fling) {
+      Body.setVelocity(p, fling);
+      Body.setAngularVelocity(p, fling.x * 0.012); // 横に飛ばすと少し回る
+      p.lastVel = { ...fling }; // 投げた瞬間はぷるんとさせない（ぶつかったときに揺れる）
+      Sfx.fling();
+    } else {
+      Sfx.drop();
+    }
+    // 構えていた揺れを、落としたピースに引き継ぐ
+    p.jelly = held.jelly;
+    p.jellyV = held.jellyV;
+    held.jelly = held.jellyV = 0;
     current = next;
     next = randomSpawn();
     lastDropAt = now;
     if (hintShown) {
       hintShown = false;
-      localStorage.setItem('gattai-hint-done', '1');
+      localStorage.setItem('gattai-hint-done-v2', '1');
     }
   }
 
@@ -576,7 +652,8 @@ window.Game = (() => {
       ctx.lineTo(x, H - WALL);
       ctx.stroke();
       ctx.restore();
-      drawPiece(ctx, current, x, DROP_Y, 0, canDrop(now) ? 1 : 0.4);
+      const [hx, hy] = heldSquash();
+      drawPiece(ctx, current, x, DROP_Y, 0, canDrop(now) ? 1 : 0.4, 1, hx, hy);
     }
 
     // ピース（ラインを超えているものは小刻みに揺らす）
@@ -621,7 +698,7 @@ window.Game = (() => {
     if (hintShown && state === 'playing') {
       ctx.save();
       ctx.fillStyle = '#3b2a1a';
-      const bw = 250, bh = 64, bx = (W - bw) / 2, by = 250 + Math.sin(now / 300) * 4; // ふわふわ動かして目立たせる
+      const bw = 260, bh = 88, bx = (W - bw) / 2, by = 250 + Math.sin(now / 300) * 4; // ふわふわ動かして目立たせる
       ctx.beginPath();
       ctx.roundRect ? ctx.roundRect(bx, by, bw, bh, 16) : ctx.rect(bx, by, bw, bh);
       ctx.fill();
@@ -630,6 +707,7 @@ window.Game = (() => {
       ctx.font = '800 17px system-ui, sans-serif';
       ctx.fillText('👆 指で左右に動かして', W / 2, by + 27);
       ctx.fillText('はなすと落ちるよ', W / 2, by + 50);
+      ctx.fillText('はじくと飛ばせるよ', W / 2, by + 73);
       ctx.restore();
     }
 
@@ -653,6 +731,7 @@ window.Game = (() => {
         Engine.update(engine, STEP);
         simTime += STEP;
         updateJelly();
+        updateHeldJelly(clampAim(aimX));
         processMerges(now);
         acc -= STEP;
         if (state !== 'playing') { acc = 0; break; }
@@ -706,6 +785,7 @@ window.Game = (() => {
     get simTime() { return simTime; },
     get pieces() { return [...pieces].map(p => ({ stage: p.stage, x: p.position.x, y: p.position.y, photo: !!p.img, verts: p.vertices.length, angle: p.angle, jelly: p.jelly })); },
     spawn: (stage, x, y) => createPiece(makeSpec(stage), x, y),
+    get held() { return held.jelly; },
     gameOver: () => state === 'playing' && gameOver(),
   };
 

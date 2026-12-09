@@ -101,7 +101,10 @@
   }
   .kind-seg button[aria-pressed="true"] { background: var(--wall); color: #fff; }
   .progress { margin: 6px 2px 0; font-size: 13px; color: var(--accent); font-weight: 700; }
-  .register-foot { display: flex; justify-content: center; padding: 8px 0 12px; }
+  .register-foot { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; padding: 8px 0 12px; }
+  .register-foot .export-help { flex-basis: 100%; text-align: center; font-size: 13px; color: var(--muted); margin: 0; }
+  #home .photo-status { font-size: 14px; color: var(--muted); margin: 0; text-align: center; }
+  [hidden] { display: none !important; }
   #clear-all { color: #e63946; border-color: #e63946; }
 
   /* プレイ */
@@ -162,8 +165,11 @@
   <p class="sub">同じ段階の写真をくっつけて進化させよう</p>
   <div class="menu">
     <button class="primary" id="go-play">あそぶ</button>
-    <button class="secondary" id="go-register">写真を登録する</button>
+    <button class="secondary" id="go-import">写真セットを読みこむ</button>
+    <button class="secondary" id="go-register" hidden>写真を登録する（管理者）</button>
+    <input type="file" id="import-file" accept=".json,application/json" hidden>
   </div>
+  <p class="photo-status" id="photo-status"></p>
   <div class="jelly" role="group" aria-label="ぷるぷる">
     <span>ぷるぷる</span>
     <div class="seg" id="jelly-seg">
@@ -173,7 +179,7 @@
     </div>
   </div>
   <p class="note">写真はこの端末の中だけに保存され、インターネットには送られません。</p>
-  <p class="note">※ Safariでは、しばらく（7日ほど）開かないと写真が消えることがあります。共有ボタンから「ホーム画面に追加」して遊ぶと消えにくくなります。</p>
+  <p class="note">※ Safariでは、しばらく（7日ほど）開かないと写真が消えることがあります。共有ボタンから「ホーム画面に追加」して遊ぶと消えにくくなります。消えたときは、写真セットをもう一度読みこんでください。</p>
 </div>
 
 <!-- 写真の登録 -->
@@ -185,7 +191,9 @@
   <p class="help">段階1がいちばん小さく、同じ段階どうしがくっつくと次の段階に進化します（例: 段階1＝赤ちゃん → 段階6＝おじいちゃん）。各段階で「人」なら顔だけ、「動物」なら全体を自動で切り抜きます（切り抜きはこの端末の中で行います）。写真は10枚まで登録でき、出てくるたびにランダムで選ばれます。写真がない段階は色の丸で遊べます。</p>
   <div id="register-list"></div>
   <div class="register-foot">
+    <button class="primary" id="export-set">写真セットを書き出す</button>
     <button class="secondary" id="clear-all">写真をすべて消す</button>
+    <p class="export-help">書き出したファイルを、AirDropやLINEなどで遊ぶ人に渡してください。<br>遊ぶ人はホームの「写真セットを読みこむ」で取りこみます。</p>
   </div>
 </div>
 
@@ -238,6 +246,72 @@
 
   // ブラウザに写真を勝手に消さないよう頼んでおく
   PhotoStore.persist();
+
+  // 登録画面は管理者だけ（URL の末尾に ?admin を付けて開く）。鍵ではなく、遊ぶ人が迷わないように隠すだけ
+  const isAdmin = new URLSearchParams(location.search).has('admin');
+  document.getElementById('go-register').hidden = !isAdmin;
+
+  // ホームに、今入っている写真の枚数を出す
+  async function showPhotoStatus() {
+    const el = document.getElementById('photo-status');
+    try {
+      const bySlot = await PhotoStore.all();
+      const n = Object.values(bySlot).reduce((a, r) => a + r.length, 0);
+      el.textContent = n ? `写真 ${n}枚 が入っています` : 'まだ写真がありません（色の丸で遊べます）';
+    } catch (_) {
+      el.textContent = '';
+    }
+  }
+  showPhotoStatus();
+
+  // 写真セットの読みこみ（端末の写真はすべて入れ替わる）
+  const importBtn = document.getElementById('go-import');
+  const importFile = document.getElementById('import-file');
+  importBtn.addEventListener('click', () => { importFile.value = ''; importFile.click(); });
+  importFile.addEventListener('change', async () => {
+    const file = importFile.files[0];
+    if (!file) return;
+    const bySlot = await PhotoStore.all().catch(() => ({}));
+    const have = Object.values(bySlot).reduce((a, r) => a + r.length, 0);
+    if (have && !confirm(`今入っている写真 ${have}枚 を、この写真セットと入れ替えますか？`)) return;
+    importBtn.disabled = true;
+    importBtn.textContent = 'よみこみ中…';
+    try {
+      const n = await PhotoStore.importSet(file);
+      Toast.show(`写真セットを読みこみました（${n}枚）`);
+    } catch (err) {
+      Toast.show(err instanceof PhotoStore.SetError ? err.message : '読みこめませんでした: ' + err.message, null, null, 6000);
+    } finally {
+      importBtn.disabled = false;
+      importBtn.textContent = '写真セットを読みこむ';
+      showPhotoStatus();
+    }
+  });
+
+  // 写真セットの書き出し（管理者のPC）
+  const exportBtn = document.getElementById('export-set');
+  exportBtn.addEventListener('click', async () => {
+    exportBtn.disabled = true;
+    try {
+      const { blob, count } = await PhotoStore.exportSet();
+      if (!count) { Toast.show('写真がまだありません'); return; }
+      const d = new Date();
+      const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `gattai-photos-${stamp}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      Toast.show(`写真セットを書き出しました（${count}枚・${(blob.size / 1048576).toFixed(1)}MB）`);
+    } catch (err) {
+      Toast.show('書き出せませんでした: ' + err.message);
+    } finally {
+      exportBtn.disabled = false;
+    }
+  });
 
   function showScreen(id) {
     document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s.id === id));
@@ -294,6 +368,7 @@
     RegisterScreen.hide();
     document.getElementById('boss').classList.remove('show');
     showScreen('home');
+    showPhotoStatus();
   }
 
   function goRegister() {
