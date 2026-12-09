@@ -4,6 +4,7 @@
 // 結果: { cut: PNG Blob（背景が透明）, hull: [[x, y], ...]（cut 画像のピクセル座標。当たり判定用の凸多角形） }
 window.Cutout = (() => {
   const BASE = new URL('vendor/mediapipe/', document.baseURI).href;
+  const TOUCH_BASE = new URL('vendor/mediapipe-touch/', document.baseURI).href;
   const OUT_MAX = 320;      // 切り抜き画像の長辺
   const MAX_VERTS = 16;     // 当たり判定の頂点数の上限
   const ANIMALS = ['bird', 'cat', 'cow', 'dog', 'horse', 'sheep'];
@@ -11,7 +12,7 @@ window.Cutout = (() => {
   class CutoutError extends Error {}
 
   // ---- モデルの読み込み（必要になったときに1回だけ） ----
-  let visionPromise = null, facePromise = null, segPromise = null, hairPromise = null;
+  let visionPromise = null, facePromise = null, segPromise = null, hairPromise = null, touchPromise = null;
   function vision() {
     if (!visionPromise) {
       visionPromise = (async () => {
@@ -43,6 +44,22 @@ window.Cutout = (() => {
     }
     return segPromise;
   }
+  // 指定した点にある物を切り抜くAI（動物の近くからの写真でも、まわりを残さずに切れる）
+  function touchModel() {
+    // magic_touch は新しい MediaPipe では使えないので、これだけ 0.10.35 を別に読み込む（vendor/mediapipe-touch）
+    if (!touchPromise) {
+      touchPromise = (async () => {
+        const mp = await import(TOUCH_BASE + 'vision_bundle.mjs');
+        const fileset = await mp.FilesetResolver.forVisionTasks(TOUCH_BASE + 'wasm');
+        return { mp, fileset };
+      })().then(({ mp, fileset }) => mp.InteractiveSegmenter.createFromOptions(fileset, {
+        baseOptions: { modelAssetPath: TOUCH_BASE + 'models/magic_touch.tflite', delegate: 'CPU' },
+        outputCategoryMask: false,
+        outputConfidenceMasks: true,
+      })).catch((err) => { touchPromise = null; throw err; });
+    }
+    return touchPromise;
+  }
   // 髪・顔の肌・体の肌・服などを見分けるAI（頭の形を出すのに使う）
   // カテゴリ: 0 背景 / 1 髪 / 2 体の肌 / 3 顔の肌 / 4 服 / 5 その他（めがね・帽子など）
   function hairModel() {
@@ -57,7 +74,7 @@ window.Cutout = (() => {
     return hairPromise;
   }
   // 先に読み込んでおく（登録画面を開いたとき用）。失敗しても本番で再挑戦する
-  const warmUp = kind => (kind === 'whole' ? segModel() : Promise.all([faceModel(), hairModel()])).catch(() => {});
+  const warmUp = kind => (kind === 'whole' ? Promise.all([segModel(), touchModel()]) : Promise.all([faceModel(), hairModel()])).catch(() => {});
 
   // ---- 図形の計算 ----
   function convexHull(points) {
@@ -252,7 +269,40 @@ window.Cutout = (() => {
     });
     if (!alpha) throw new CutoutError('動物が見つかりませんでした');
 
+    // 動物らしさがいちばん高いあたりの真ん中を「ここにいる」点にして、くわしいAIでその物だけを切り抜く。
+    // 動物用のAIは粗く、近くから撮ると背景や服まで動物とみなしてしまうため（このAIは位置を探すのにだけ使う）
+    let max = 0;
+    for (let p = 0; p < alpha.length; p++) if (alpha[p] > max) max = alpha[p];
+    if (max >= 0.5) {
+      let sx = 0, sy = 0, n = 0;
+      for (let p = 0; p < alpha.length; p++) {
+        if (alpha[p] < max * 0.9) continue;
+        sx += p % mw; sy += (p / mw) | 0; n++;
+      }
+      const kx = (sx / n + 0.5) / mw, ky = (sy / n + 0.5) / mh;
+      try {
+        return await cutTouch(src, kx, ky);
+      } catch (err) {
+        if (!(err instanceof CutoutError)) console.warn('くわしい切り抜きに失敗したので、粗い切り抜きを使います', err);
+      }
+    }
     return cutByAlpha(src, alpha, mw, mh, -1, '動物が見つかりませんでした');
+  }
+
+  // 点（kx, ky は 0〜1）にある物を切り抜く
+  async function cutTouch(src, kx, ky) {
+    const model = await touchModel();
+    let mw = 0, mh = 0, alpha = null;
+    model.segment(src, { keypoint: { x: kx, y: ky } }, (res) => {
+      const masks = res.confidenceMasks || [];
+      if (!masks.length) return;
+      const m = masks[masks.length - 1]; // 物のほう（2枚あるときは[0]が背景）
+      mw = m.width; mh = m.height;
+      alpha = new Float32Array(m.getAsFloat32Array());
+    });
+    if (!alpha) throw new CutoutError('動物が見つかりませんでした');
+    const seed = Math.min(mh - 1, Math.floor(ky * mh)) * mw + Math.min(mw - 1, Math.floor(kx * mw));
+    return cutByAlpha(src, alpha, mw, mh, alpha[seed] >= 0.5 ? seed : -1, '動物が見つかりませんでした', 0.03);
   }
 
   // 確からしさのマスク（alpha、mw×mh）から切り抜く。seed >= 0 ならその点を含むかたまり、-1 ならいちばん大きいかたまりを使う
