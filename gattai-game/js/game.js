@@ -26,7 +26,8 @@ window.Game = (() => {
     { r: 112, color: '#d4a000' }, // きん
   ];
   const MAX_STAGE = STAGES.length;           // 6
-  const SPAWN_MAX_STAGE = 3;                 // 落とせるのは段階1〜3
+  // 落とすブロックの出やすさ（%）。小さいほど出やすく、段階5・6は落ちてこない（合体でだけできる）
+  const SPAWN_WEIGHTS = [45, 32, 18, 5, 0, 0];
   const MERGE_POINTS = [0, 1, 3, 6, 10, 15]; // 段階nが生まれたときの点（index = 生まれた段階-1）
   const FINAL_BONUS = 50;                    // 段階6どうしが消えたときのボーナス
 
@@ -51,8 +52,8 @@ window.Game = (() => {
   // 大きさは段階と同じ（レベル n = 段階 n の大きさ）。得点にはならない
   const OJAMA_COLOR = '#5b5b66';
   const OJAMA_START_LEVEL = 4;   // 段階4の大きさで降ってくる
-  const OJAMA_FIRST_MS = 25000;          // ゲーム開始から最初に降るまで（ゲーム内時間）
-  const OJAMA_GAP_MS = [15000, 30000];   // その後の間隔（この範囲でランダム）
+  const OJAMA_FIRST_MS = 15000;          // ゲーム開始から最初に降るまで（ゲーム内時間）
+  const OJAMA_GAP_MS = [10000, 20000];   // その後の間隔（この範囲でランダム）
   const OJAMA_WARN_MS = 1000;
   const OJAMA_MAX = 3;                   // 同時にいられる数
   const OJAMA_POP_MARGIN = 14;           // 合体した場所からこの距離（ふち同士）までのお邪魔は消える // ゲームオーバーでくしゃっとつぶれる時間
@@ -243,7 +244,15 @@ window.Game = (() => {
   const pick = list => (list && list.length ? list[Math.floor(Math.random() * list.length)] : null);
   // 段階ごとの写真から、ピースが生まれるたびにランダムに1枚選ぶ
   const makeSpec = stage => ({ stage, img: pick(images['stage' + stage]) });
-  const randomSpawn = () => makeSpec(1 + Math.floor(Math.random() * SPAWN_MAX_STAGE));
+  function randomSpawn() {
+    const total = SPAWN_WEIGHTS.reduce((a, b) => a + b, 0);
+    let r = Math.random() * total;
+    for (let i = 0; i < SPAWN_WEIGHTS.length; i++) {
+      r -= SPAWN_WEIGHTS[i];
+      if (r < 0) return makeSpec(i + 1);
+    }
+    return makeSpec(1);
+  }
 
   function buildLegend() {
     legend.innerHTML = '';
@@ -584,6 +593,11 @@ window.Game = (() => {
     const k = Math.min(speed * FLICK_GAIN * STEP, FLICK_MAX) / speed;
     return { x: vx * k, y: vy * k };
   }
+  // 構える高さ。大きいブロック（段階4）は上が画面からはみ出さないよう少し下げる
+  function holdY(spec) {
+    const sh = shapeFor(spec.img, spec.stage);
+    return Math.max(DROP_Y, (sh ? sh.ext : STAGES[spec.stage - 1].r) + 4);
+  }
   function clampAim(x) {
     const r = STAGES[current.stage - 1].r;
     const sh = shapeFor(current.img, current.stage);
@@ -627,7 +641,7 @@ window.Game = (() => {
   function drop(fling = null) {
     const now = performance.now();
     if (!canDrop(now)) return;
-    const p = createPiece(current, clampAim(aimX), DROP_Y);
+    const p = createPiece(current, clampAim(aimX), holdY(current));
     if (fling) {
       Body.setVelocity(p, fling);
       Body.setAngularVelocity(p, fling.x * 0.012); // 横に飛ばすと少し回る
@@ -781,12 +795,13 @@ window.Game = (() => {
       ctx.strokeStyle = 'rgba(59,42,26,.18)';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.moveTo(x, DROP_Y);
+      const hy0 = holdY(current);
+      ctx.moveTo(x, hy0);
       ctx.lineTo(x, H - WALL);
       ctx.stroke();
       ctx.restore();
       const [hx, hy] = heldSquash();
-      drawPiece(ctx, current, x, DROP_Y, 0, canDrop(now) ? 1 : 0.4, 1, hx, hy);
+      drawPiece(ctx, current, x, hy0, 0, canDrop(now) ? 1 : 0.4, 1, hx, hy);
     }
 
     // ピース（ラインを超えているものは小刻みに揺らす）
@@ -957,6 +972,8 @@ window.Game = (() => {
     spawn: (stage, x, y) => createPiece(makeSpec(stage), x, y),
     spawnOjama: (level, x, y) => createPiece(makeOjamaSpec(level), x, y),
     ojamaSoon: () => { nextOjamaAt = simTime; },
+    spawnStats: (n) => { const c = [0, 0, 0, 0, 0, 0]; for (let i = 0; i < n; i++) c[randomSpawn().stage - 1]++; return c; },
+    setCurrent: (stage) => { current = makeSpec(stage); },
     get held() { return held.jelly; },
     gameOver: () => state === 'playing' && gameOver(),
   };

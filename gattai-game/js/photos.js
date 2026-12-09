@@ -10,7 +10,7 @@ window.PhotoStore = (() => {
     { id: 'stage1', label: '段階1', hint: 'いちばん小さい・上から落ちてくる' },
     { id: 'stage2', label: '段階2', hint: '上から落ちてくる' },
     { id: 'stage3', label: '段階3', hint: '上から落ちてくる' },
-    { id: 'stage4', label: '段階4', hint: '合体でだけ出てくる' },
+    { id: 'stage4', label: '段階4', hint: 'ときどき上から落ちてくる（5%）' },
     { id: 'stage5', label: '段階5', hint: '合体でだけ出てくる' },
     { id: 'stage6', label: '段階6', hint: 'いちばん大きい・2つ合体でラスボス登場' },
     { id: 'boss', label: 'ラスボス', hint: '段階6どうしが合体すると登場する顔' },
