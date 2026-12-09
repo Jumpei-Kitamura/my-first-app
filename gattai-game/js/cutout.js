@@ -1,5 +1,5 @@
 // 写真の自動切り抜き（AIは端末内で動かす。写真は外部に送らない）
-//   kind = 'face'  … 人: 顔を見つけて、顔の輪郭で切り抜く
+//   kind = 'face'  … 人: 顔を見つけて、髪型・耳まで含めた頭の形で切り抜く（髪のAIが使えなければ顔の輪郭）
 //   kind = 'whole' … 動物: 背景を消して、動物の全体を切り抜く
 // 結果: { cut: PNG Blob（背景が透明）, hull: [[x, y], ...]（cut 画像のピクセル座標。当たり判定用の凸多角形） }
 window.Cutout = (() => {
@@ -11,7 +11,7 @@ window.Cutout = (() => {
   class CutoutError extends Error {}
 
   // ---- モデルの読み込み（必要になったときに1回だけ） ----
-  let visionPromise = null, facePromise = null, segPromise = null;
+  let visionPromise = null, facePromise = null, segPromise = null, hairPromise = null;
   function vision() {
     if (!visionPromise) {
       visionPromise = (async () => {
@@ -43,8 +43,21 @@ window.Cutout = (() => {
     }
     return segPromise;
   }
+  // 髪・顔の肌・体の肌・服などを見分けるAI（頭の形を出すのに使う）
+  // カテゴリ: 0 背景 / 1 髪 / 2 体の肌 / 3 顔の肌 / 4 服 / 5 その他（めがね・帽子など）
+  function hairModel() {
+    if (!hairPromise) {
+      hairPromise = vision().then(({ mp, fileset }) => mp.ImageSegmenter.createFromOptions(fileset, {
+        baseOptions: { modelAssetPath: BASE + 'models/selfie_multiclass_256x256.tflite', delegate: 'CPU' },
+        runningMode: 'IMAGE',
+        outputCategoryMask: false,
+        outputConfidenceMasks: true,
+      })).catch((err) => { hairPromise = null; throw err; });
+    }
+    return hairPromise;
+  }
   // 先に読み込んでおく（登録画面を開いたとき用）。失敗しても本番で再挑戦する
-  const warmUp = kind => (kind === 'whole' ? segModel() : faceModel()).catch(() => {});
+  const warmUp = kind => (kind === 'whole' ? segModel() : Promise.all([faceModel(), hairModel()])).catch(() => {});
 
   // ---- 図形の計算 ----
   function convexHull(points) {
@@ -101,8 +114,64 @@ window.Cutout = (() => {
   const toPng = c => new Promise((resolve, reject) =>
     c.toBlob(b => (b ? resolve(b) : reject(new Error('画像の変換に失敗しました'))), 'image/png'));
 
-  // ---- 人: 顔の輪郭で切り抜く ----
+  // ---- 人: 頭の形（髪・耳ふくむ）で切り抜く ----
   async function cutFace(src) {
+    const loop = await findFace(src);
+    let hair = null;
+    try { hair = await hairModel(); } catch (_) { /* 髪のAIが読めなければ顔の輪郭で切る */ }
+    if (!hair) return cutOval(src, loop);
+
+    let mw = 0, mh = 0, alpha = null;
+    const xs = loop.map(p => p[0]), ys = loop.map(p => p[1]);
+    hair.segment(src, (res) => {
+      const masks = res.confidenceMasks || [];
+      if (masks.length < 6) return;
+      mw = masks[0].width; mh = masks[0].height;
+      const sx = mw / src.width, sy = mh / src.height;
+      // 顔のまわりだけを見る（ほかの人の髪や、首から下を拾わない）
+      const fx0 = Math.min(...xs) * sx, fx1 = Math.max(...xs) * sx;
+      const fy0 = Math.min(...ys) * sy, fy1 = Math.max(...ys) * sy;
+      const fw = fx1 - fx0, fh = fy1 - fy0;
+      const left = fx0 - fw * 0.7, right = fx1 + fw * 0.7, top = fy0 - fh * 0.9;
+      const chin = fy1 + fh * 0.08;     // 顔の肌・めがね等はあごまで
+      const hairBottom = fy1 + fh * 0.5; // 長い髪はあごの下まで少し入れる
+      const hairM = masks[1].getAsFloat32Array();
+      const faceM = masks[3].getAsFloat32Array();
+      const otherM = masks[5].getAsFloat32Array();
+      alpha = new Float32Array(mw * mh);
+      for (let y = 0; y < mh; y++) {
+        if (y < top) continue;
+        for (let x = 0; x < mw; x++) {
+          if (x < left || x > right) continue;
+          const p = y * mw + x;
+          let a = 0;
+          if (y <= hairBottom) a += hairM[p];
+          if (y <= chin) a += faceM[p] + otherM[p];
+          alpha[p] = a;
+        }
+      }
+    });
+    if (!alpha) return cutOval(src, loop);
+
+    // 顔の輪郭の内側は必ず入れる（ひげ・影・めがねで穴があかないように）
+    const oc = document.createElement('canvas');
+    oc.width = mw; oc.height = mh;
+    const og = oc.getContext('2d');
+    og.beginPath();
+    loop.forEach(([x, y], i) => (i ? og.lineTo : og.moveTo).call(og, x * mw / src.width, y * mh / src.height));
+    og.fill();
+    const od = og.getImageData(0, 0, mw, mh).data;
+    for (let p = 0; p < alpha.length; p++) alpha[p] = Math.max(alpha[p], od[p * 4 + 3] / 255);
+    oc.width = oc.height = 0;
+
+    // 顔の中心を含むかたまりだけを残す
+    const cx = xs.reduce((a, b) => a + b, 0) / xs.length, cy = ys.reduce((a, b) => a + b, 0) / ys.length;
+    const seed = Math.round(cy * mh / src.height) * mw + Math.round(cx * mw / src.width);
+    return cutByAlpha(src, alpha, mw, mh, seed, 'うまく切り抜けませんでした', 0.005);
+  }
+
+  // 顔を見つけて、いちばん大きい顔の輪郭（元画像の座標）を返す
+  async function findFace(src) {
     const model = await faceModel();
     const { mp } = await vision();
     const res = model.detect(src);
@@ -126,7 +195,13 @@ window.Cutout = (() => {
       if (!best || a > best.area) best = { loop, area: a };
     }
     if (best.area < W * H * 0.01) throw new CutoutError('顔が小さすぎました');
+    return best.loop;
+  }
 
+  // 顔の輪郭で切り抜く（髪のAIが使えないとき）
+  function cutOval(src, loop) {
+    const W = src.width, H = src.height;
+    const best = { loop };
     // 輪郭は額の途中までなので、中心から少し広げ、上（おでこ側）は多めに広げる
     const cx = best.loop.reduce((s, p) => s + p[0], 0) / best.loop.length;
     const cy = best.loop.reduce((s, p) => s + p[1], 0) / best.loop.length;
@@ -175,6 +250,11 @@ window.Cutout = (() => {
     });
     if (!alpha) throw new CutoutError('動物が見つかりませんでした');
 
+    return cutByAlpha(src, alpha, mw, mh, -1, '動物が見つかりませんでした');
+  }
+
+  // 確からしさのマスク（alpha、mw×mh）から切り抜く。seed >= 0 ならその点を含むかたまり、-1 ならいちばん大きいかたまりを使う
+  function cutByAlpha(src, alpha, mw, mh, seed, notFoundMsg, minFrac = 0.03) {
     // いちばん大きいかたまり（4近傍）だけを残す
     const comp = new Int32Array(mw * mh).fill(-1);
     let bestId = -1, bestSize = 0;
@@ -190,10 +270,10 @@ window.Cutout = (() => {
           if (q >= 0 && comp[q] === -1 && alpha[q] >= 0.5) { comp[q] = id; stack.push(q); }
         }
       }
-      if (size > bestSize) { bestSize = size; bestId = id; }
+      if (seed >= 0 ? comp[seed] === id : size > bestSize) { bestSize = size; bestId = id; }
       id++;
     }
-    if (bestSize < mw * mh * 0.03) throw new CutoutError('動物が見つかりませんでした');
+    if (bestId < 0 || bestSize < mw * mh * minFrac) throw new CutoutError(notFoundMsg);
 
     // かたまりの範囲と、その外周の点（凸包の材料）
     let x0 = mw, y0 = mh, x1 = 0, y1 = 0;

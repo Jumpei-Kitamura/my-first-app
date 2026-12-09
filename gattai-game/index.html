@@ -103,6 +103,7 @@
   .progress { margin: 6px 2px 0; font-size: 13px; color: var(--accent); font-weight: 700; }
   .register-foot { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; padding: 8px 0 12px; }
   .register-foot .export-help { flex-basis: 100%; text-align: center; font-size: 13px; color: var(--muted); margin: 0; }
+  #home .mode-help { font-size: 12px; color: var(--muted); margin: -4px 0 0; text-align: center; }
   #home .photo-status { font-size: 14px; color: var(--muted); margin: 0; text-align: center; }
   [hidden] { display: none !important; }
   #clear-all { color: #e63946; border-color: #e63946; }
@@ -166,10 +167,18 @@
   <div class="menu">
     <button class="primary" id="go-play">あそぶ</button>
     <button class="secondary" id="go-import">写真セットを読みこむ</button>
-    <button class="secondary" id="go-register" hidden>写真を登録する（管理者）</button>
+    <button class="secondary" id="go-register" hidden>写真を登録（管理者）</button>
     <input type="file" id="import-file" accept=".json,application/json" hidden>
   </div>
   <p class="photo-status" id="photo-status"></p>
+  <div class="jelly" role="group" aria-label="モード">
+    <span>モード</span>
+    <div class="seg" id="mode-seg">
+      <button data-mode="easy">イージー</button>
+      <button data-mode="normal">ノーマル</button>
+    </div>
+  </div>
+  <p class="mode-help" id="mode-help"></p>
   <div class="jelly" role="group" aria-label="ぷるぷる">
     <span>ぷるぷる</span>
     <div class="seg" id="jelly-seg">
@@ -237,6 +246,7 @@
 <script src="js/photos.js"></script>
 <script src="js/cutout.js"></script>
 <script src="js/register.js"></script>
+<script src="js/softbody.js"></script>
 <script src="js/game.js"></script>
 <script>
 (() => {
@@ -389,6 +399,16 @@
       resolve();
     };
   });
+
+  // モード（イージー＝数字と色分けあり / ノーマル＝顔だけで見分ける）
+  const modeBtns = document.querySelectorAll('#mode-seg button');
+  const showMode = () => {
+    modeBtns.forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === Game.mode));
+    document.getElementById('mode-help').textContent = Game.mode === 'easy'
+      ? '段階の数字と色が出ます' : '数字も色もなし。顔だけで見分けよう';
+  };
+  modeBtns.forEach(b => b.addEventListener('click', () => { Game.mode = b.dataset.mode; showMode(); }));
+  showMode();
 
   // ぷるぷる設定
   const jellyBtns = document.querySelectorAll('#jelly-seg button');

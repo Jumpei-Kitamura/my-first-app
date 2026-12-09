@@ -16,14 +16,14 @@ window.Game = (() => {
   const FLICK_GAIN = 0.55; // 指の速さ → ピースの速さ（px/ステップ）
   const FLICK_MAX = 14;    // 飛ばす速さの上限（壁を突き抜けない程度）
 
-  // 段階1〜6。色相を離して、写真のときも縁取りとバッジで見分けられるようにする
+  // 段階1〜6。大きさは1段階ごとに約1.4倍（段階6は段階1の約6倍）。色相を離して、写真のときも縁取りとバッジで見分けられるようにする
   const STAGES = [
     { r: 18, color: '#ff4d8d' }, // ピンク
     { r: 25, color: '#ff8a00' }, // オレンジ
-    { r: 34, color: '#22b35e' }, // みどり
-    { r: 45, color: '#1e90ff' }, // あお
-    { r: 58, color: '#8b4dff' }, // むらさき
-    { r: 74, color: '#d4a000' }, // きん
+    { r: 35, color: '#22b35e' }, // みどり
+    { r: 50, color: '#1e90ff' }, // あお
+    { r: 71, color: '#8b4dff' }, // むらさき
+    { r: 100, color: '#d4a000' }, // きん
   ];
   const MAX_STAGE = STAGES.length;           // 6
   const SPAWN_MAX_STAGE = 3;                 // 落とせるのは段階1〜3
@@ -37,7 +37,25 @@ window.Game = (() => {
   let jellyMode = localStorage.getItem('gattai-jelly') || 'weak';
   if (!(jellyMode in JELLY_LEVELS)) jellyMode = 'weak';
   const jellyPower = () => JELLY_LEVELS[jellyMode];
-  const CRUSH_MS = 350; // ゲームオーバーでくしゃっとつぶれる時間
+  const CRUSH_MS = 350;
+
+  // ---- 見分けやすさ: easy=段階の数字と色分けあり / normal=顔だけで見分ける ----
+  // normal でも、写真がない段階は色の丸のまま（顔がないと見分けられないため）
+  let viewMode = localStorage.getItem('gattai-mode') === 'normal' ? 'normal' : 'easy';
+  const easy = () => viewMode === 'easy';
+  const NORMAL_EDGE = '#ffffff'; // normal のふちどり（どの段階も同じ白）
+
+  // ---- お邪魔ブロック（顔はラスボスの写真） ----
+  // ときどきランダムな位置に上から降る（OJAMA_WARN_MS 前に「！」で予告）。
+  // そばで普通のブロックが合体するとはじけて消える。お邪魔どうし（同じレベル）がくっつくと1つ大きくなる。
+  // 大きさは段階と同じ（レベル n = 段階 n の大きさ）。得点にはならない
+  const OJAMA_COLOR = '#5b5b66';
+  const OJAMA_START_LEVEL = 2;
+  const OJAMA_FIRST_MS = 25000;          // ゲーム開始から最初に降るまで（ゲーム内時間）
+  const OJAMA_GAP_MS = [15000, 30000];   // その後の間隔（この範囲でランダム）
+  const OJAMA_WARN_MS = 1000;
+  const OJAMA_MAX = 3;                   // 同時にいられる数
+  const OJAMA_POP_MARGIN = 14;           // 合体した場所からこの距離（ふち同士）までのお邪魔は消える // ゲームオーバーでくしゃっとつぶれる時間
 
   // ---- DOM ----
   const canvas = document.getElementById('game');
@@ -75,6 +93,9 @@ window.Game = (() => {
       unlock,
       drop: () => tone(220, 0.08, 'triangle', 0.08, 0, 0.6),
       fling: () => tone(520, 0.14, 'sine', 0.1, 0, 0.45), // はじいて飛ばしたとき（ひゅん）
+      ojamaWarn: () => [0, 0.16].forEach(d => tone(180, 0.12, 'square', 0.06, d)),   // ブッブー（お邪魔が来る）
+      ojamaGrow: () => tone(140, 0.2, 'sawtooth', 0.07, 0, 0.7),                      // お邪魔どうしがくっついた
+      ojamaPop: () => { tone(600, 0.1, 'triangle', 0.1, 0, 1.8); tone(900, 0.12, 'sine', 0.08, 0.06, 1.5); }, // お邪魔が消えた
       merge: stage => {
         const base = 330 * Math.pow(1.19, stage); // 段階が上がるほど高い音
         tone(base, 0.12, 'square', 0.07);
@@ -99,7 +120,8 @@ window.Game = (() => {
     canvas.width = Math.round(W * scale * dpr);
     canvas.height = Math.round(H * scale * dpr);
     nextCanvas.width = nextCanvas.height = 36 * dpr;
-    sprites = new Map(); // 解像度が変わったので作り直す
+    sprites = new Map();
+    plainSprites = new Map(); // 解像度が変わったので作り直す
   }
   window.addEventListener('resize', resize);
 
@@ -139,20 +161,25 @@ window.Game = (() => {
   // ---- 写真ピースの絵（段階色の縁どりを一度だけ描いてキャッシュ） ----
   // 戻り値: { c: canvas, x, y, w, h }（ピース中心から見た描画位置。論理座標）
   let sprites = new Map(); // img -> Map(stage -> sprite)
-  function spriteFor(img, stage) {
+  let plainSprites = new Map(); // stage -> 写真がない丸の sprite（ぷるぷる用）
+  function spriteFor(img, stage, ojama = false) {
     let byStage = sprites.get(img);
     if (!byStage) sprites.set(img, (byStage = new Map()));
-    let sp = byStage.get(stage);
+    const key = ojama ? 'o' + stage : stage;
+    let sp = byStage.get(key);
     if (sp) return sp;
     const sh = shapeFor(img, stage);
-    sp = sh ? cutSprite(img, stage, sh) : roundSprite(img, stage);
-    byStage.set(stage, sp);
+    sp = sh ? cutSprite(img, stage, sh, ojama) : roundSprite(img, stage, ojama);
+    byStage.set(key, sp);
     return sp;
   }
+  // ふちどりの色: お邪魔は灰色、easy は段階の色、normal は白
+  const edgeColor = (stage, ojama) => (ojama ? OJAMA_COLOR : easy() ? STAGES[stage - 1].color : NORMAL_EDGE);
 
   // 切り抜き写真: 形にそって段階色のふちどり（シール風）
-  function cutSprite(img, stage, sh) {
-    const { r, color } = STAGES[stage - 1];
+  function cutSprite(img, stage, sh, ojama) {
+    const { r } = STAGES[stage - 1];
+    const color = edgeColor(stage, ojama);
     const px = scale * dpr;
     const lw = Math.max(2, r * 0.09) * px, pad = lw + 2;
     const w = Math.max(1, Math.round(sh.w * px)), h = Math.max(1, Math.round(sh.h * px));
@@ -176,10 +203,11 @@ window.Game = (() => {
   }
 
   // 切り抜きがない（古い）写真: 丸く切り抜き＋段階色の縁
-  function roundSprite(img, stage) {
-    const { r, color } = STAGES[stage - 1];
+  function roundSprite(img, stage, ojama) {
+    const { r } = STAGES[stage - 1];
+    const color = edgeColor(stage, ojama);
     const px = Math.ceil(r * 2 * scale * dpr);
-    c = document.createElement('canvas');
+    const c = document.createElement('canvas');
     c.width = c.height = px;
     const g = c.getContext('2d');
     const k = px / (r * 2);
@@ -203,6 +231,7 @@ window.Game = (() => {
   // ---- 状態 ----
   // simTime はゲーム内の時計。物理を進めた分だけ進むので、ボス画面やバックグラウンド中は止まる
   let engine, pieces, score, aimX, current, next, lastDropAt, pendingMerges, simTime, effects, flashUntil;
+  let nextOjamaAt = Infinity, ojamaWarn = null; // 次のお邪魔が降る時刻（ゲーム内時間）と、予告中のお邪魔
   let state = 'stopped'; // stopped / playing / boss / over
   let session = 0;       // start/stop ごとに増やし、古い非同期処理を無効にする
   let images = { boss: [] };
@@ -218,6 +247,8 @@ window.Game = (() => {
 
   function buildLegend() {
     legend.innerHTML = '';
+    legend.hidden = !easy(); // normal では進化表を出さない（顔の順番を覚えて遊ぶ）
+    if (!easy()) return;
     STAGES.forEach((s, i) => {
       const d = 18 + i * 3;
       const span = document.createElement('span');
@@ -254,11 +285,15 @@ window.Game = (() => {
     ]);
     Events.on(engine, 'collisionStart', onCollide);
     Events.on(engine, 'collisionActive', onCollide);
+    Events.on(engine, 'collisionStart', collectContacts);
+    Events.on(engine, 'collisionActive', collectContacts);
     pieces = new Set();
     pendingMerges = [];
     effects = [];
     flashUntil = 0;
     simTime = 0;
+    nextOjamaAt = OJAMA_FIRST_MS;
+    ojamaWarn = null;
     score = 0;
     bestAtStart = best;
     aimX = W / 2;
@@ -277,14 +312,15 @@ window.Game = (() => {
     // 切り抜き写真は輪郭の凸多角形で転がる。重心が中心になるよう作ってあるので見た目とずれない
     const body = sh ? Bodies.fromVertices(x, y, [sh.verts.map(v => ({ ...v }))], opts) : Bodies.circle(x, y, r, opts);
     body.stage = spec.stage;
+    body.ojama = !!spec.ojama;
     body.img = spec.img;
     body.bornAt = simTime;
     body.overSince = null;
     body.merging = false;
     body.popAt = -Infinity;
-    body.jelly = 0;   // >0 で横に広がって縦につぶれる、<0 で縦に伸びる
-    body.jellyV = 0;
     body.lastVel = { x: 0, y: 0 };
+    // 網目の外周は、ふちどりまで含めた絵がすべて入る大きさにする
+    SoftBody.attach(body, ((sh ? sh.ext : r) + r * 0.1 + 1) / 0.98);
     Composite.add(engine.world, body);
     pieces.add(body);
     return body;
@@ -300,7 +336,8 @@ window.Game = (() => {
     for (const pair of e.pairs) {
       // 将来ポリゴン（複数パーツ）になっても親のピースを見る
       const a = pair.bodyA.parent, b = pair.bodyB.parent;
-      if (!a.stage || !b.stage || a.stage !== b.stage) continue;
+      if (!a.stage || !b.stage || a.stage !== b.stage || a.ojama !== b.ojama) continue;
+      if (a.ojama && a.stage === MAX_STAGE) continue; // お邪魔はいちばん大きくなったらそれ以上くっつかない
       if (a.merging || b.merging) continue;
       a.merging = b.merging = true;
       pendingMerges.push([a, b]);
@@ -315,6 +352,17 @@ window.Game = (() => {
       const y = (a.position.y + b.position.y) / 2;
       removePiece(a);
       removePiece(b);
+      if (a.ojama) {
+        // お邪魔どうし: 1つ大きくなるだけ（得点なし）
+        shockJelly(x, y, STAGES[stage].r * 3.5);
+        const p = createPiece(makeOjamaSpec(stage + 1), x, y);
+        p.popAt = now;
+        Body.setVelocity(p, { x: 0, y: -1 });
+        addBurst(x, y, OJAMA_COLOR, 8 + stage * 2, now);
+        Sfx.ojamaGrow();
+        continue;
+      }
+      popOjamaNear(x, y, STAGES[Math.min(stage, MAX_STAGE - 1)].r, now, a, b);
       if (stage === MAX_STAGE) {
         addBurst(x, y, STAGES[stage - 1].color, 40, now);
         addText(x, y, '+' + FINAL_BONUS, now, 28);
@@ -326,7 +374,7 @@ window.Game = (() => {
       shockJelly(x, y, STAGES[stage].r * 3.5);
       const p = createPiece(makeSpec(stage + 1), x, y);
       p.popAt = now;
-      p.jellyV = -0.06; // 生まれた瞬間にぽよんと伸びる
+      SoftBody.kick(p, (ux, uy, w) => [ux * w * 2.2 * jellyPower(), uy * w * 2.2 * jellyPower()]); // 生まれた瞬間にぽよんとふくらむ
       Body.setVelocity(p, { x: 0, y: -1 });
       const pts = MERGE_POINTS[stage];
       updateScore(pts);
@@ -336,6 +384,46 @@ window.Game = (() => {
     }
     pendingMerges = pendingMerges.filter(([a, b]) => pieces.has(a) && pieces.has(b));
     if (state === 'playing') pendingMerges = [];
+  }
+
+  // 合体したブロック（a, b）にふれていた、または合体した場所のすぐそばにいるお邪魔をはじけさせる
+  // r: 合体でできたブロックの半径
+  function popOjamaNear(x, y, r, now, a, b) {
+    for (const o of [...pieces]) {
+      if (!o.ojama || o.merging) continue;
+      const touched = o.touch && (o.touch.has(a) || o.touch.has(b));
+      const or = STAGES[o.stage - 1].r;
+      if (!touched && Math.hypot(o.position.x - x, o.position.y - y) > r + or + OJAMA_POP_MARGIN) continue;
+      removePiece(o);
+      addBurst(o.position.x, o.position.y, OJAMA_COLOR, 18 + o.stage * 3, now);
+      addText(o.position.x, o.position.y, 'バイバイ！', now, 14 + o.stage);
+      Sfx.ojamaPop();
+    }
+  }
+
+  // ---- お邪魔ブロックが降ってくる（ゲーム内時間で数える） ----
+  const makeOjamaSpec = level => ({ stage: level, ojama: true, img: pick(images.boss) });
+  const randBetween = ([a, b]) => a + Math.random() * (b - a);
+  function updateOjama() {
+    if (simTime < nextOjamaAt) return;
+    if (!ojamaWarn) {
+      let n = 0;
+      for (const p of pieces) if (p.ojama) n++;
+      if (n >= OJAMA_MAX) { nextOjamaAt = simTime + 5000; return; } // 多すぎるときは少し待つ
+      const spec = makeOjamaSpec(OJAMA_START_LEVEL);
+      const sh = shapeFor(spec.img, spec.stage);
+      const r = STAGES[spec.stage - 1].r;
+      const left = sh ? -sh.minX : r, right = sh ? sh.maxX : r;
+      const x = WALL + left + Math.random() * (W - WALL * 2 - left - right);
+      ojamaWarn = { spec, x, at: simTime + OJAMA_WARN_MS };
+      Sfx.ojamaWarn();
+      return;
+    }
+    if (simTime < ojamaWarn.at) return;
+    const p = createPiece(ojamaWarn.spec, ojamaWarn.x, DROP_Y - 20);
+    Body.setVelocity(p, { x: 0, y: 2 });
+    ojamaWarn = null;
+    nextOjamaAt = simTime + randBetween(OJAMA_GAP_MS);
   }
 
   // ---- 演出（実時間で動く） ----
@@ -372,29 +460,49 @@ window.Game = (() => {
     state = 'playing';
   }
 
-  // 速度の急な変化（着地・ぶつかり）でぷるんとさせ、ばねで元に戻す。ゲーム内時間で進む
-  function updateJelly() {
-    const power = jellyPower();
-    for (const p of pieces) {
-      const v = p.velocity;
-      const dvx = v.x - p.lastVel.x, dvy = v.y - p.lastVel.y;
-      p.lastVel = { x: v.x, y: v.y };
-      if (!power) { p.jelly = p.jellyV = 0; continue; }
-      const soft = 1.5 - p.stage * 0.17;  // 小さい段階ほどよく揺れる（1.33〜0.48）
-      const hit = Math.abs(dvy) - 0.6 * Math.abs(dvx);
-      if (Math.abs(hit) > 0.8 / power) p.jellyV += hit * 0.012 * soft; // 強いほど小さな衝撃でも揺れる
-      const k = 0.09 + (MAX_STAGE - p.stage) * 0.012; // 小さいほど速く揺れる
-      p.jellyV += -k * p.jelly - (0.12 / Math.sqrt(power)) * p.jellyV; // 強いほど長く揺れる
-      p.jelly += p.jellyV;
-      p.jelly = Math.max(-0.28, Math.min(0.28, p.jelly)); // 強さは描画時に掛ける
+  // 触れている所を記録する（ぷるぷるのへこみ用）。めり込みが深いほど強くへこむ
+  function collectContacts(e) {
+    for (const pair of e.pairs) {
+      const col = pair.collision;
+      const n = col.supportCount !== undefined ? col.supportCount : col.supports.length;
+      if (!n) continue;
+      let x = 0, y = 0;
+      for (let i = 0; i < n; i++) { x += col.supports[i].x; y += col.supports[i].y; }
+      x /= n; y /= n;
+      const a = pair.bodyA.parent, b = pair.bodyB.parent;
+      // お邪魔がふれている普通のブロックを覚えておく（そのブロックが合体したらお邪魔が消える）
+      if (a.ojama && b.stage && !b.ojama) (a.touch || (a.touch = new Set())).add(b);
+      if (b.ojama && a.stage && !a.ojama) (b.touch || (b.touch = new Set())).add(a);
+      if (a.mesh) SoftBody.addContact(a, x, y, col.depth);
+      if (b.mesh) SoftBody.addContact(b, x, y, col.depth);
     }
   }
-  // 合体の衝撃で、まわりのピースも近いほど大きくぷるんとさせる
-  function shockJelly(x, y, radius) {
-    if (!jellyPower()) return;
+
+  // 速度の急な変化（着地・ぶつかり）と触れている所から、網目を動かす。ゲーム内時間で進む
+  function updateJelly() {
+    const power = jellyPower();
+    // 重力の分は差し引く（自由落下中はゆがまず、床や他のピースに乗ると重みでつぶれる）
+    const g = engine.gravity.y * engine.gravity.scale * STEP * STEP;
     for (const p of pieces) {
-      const d = Math.hypot(p.position.x - x, p.position.y - y);
-      if (d < radius) p.jellyV += 0.05 * (1 - d / radius) * (1.5 - p.stage * 0.17);
+      const v = p.velocity;
+      const ax = v.x - p.lastVel.x, ay = v.y - p.lastVel.y - g;
+      p.lastVel = { x: v.x, y: v.y };
+      SoftBody.step(p, ax, ay, power);
+    }
+  }
+  // 合体の衝撃で、まわりのピースは衝撃の来た側がへこむ（近いほど大きく）
+  function shockJelly(x, y, radius) {
+    const power = jellyPower();
+    if (!power) return;
+    for (const p of pieces) {
+      const dx = p.position.x - x, dy = p.position.y - y;
+      const d = Math.hypot(dx, dy);
+      if (d >= radius || d < 1) continue;
+      const nx = dx / d, ny = dy / d, amt = 3 * power * (1 - d / radius) * (1.5 - p.stage * 0.17);
+      SoftBody.kick(p, (ux, uy, w) => {
+        const facing = Math.max(0, -(ux * nx + uy * ny)); // 衝撃の来た側ほど強く押される
+        return [nx * amt * w * facing, ny * amt * w * facing];
+      });
     }
   }
   // 構えているピース（まだ物理の外）の揺れ。指で左右に振ると横に伸び、ばねで戻る
@@ -412,20 +520,15 @@ window.Game = (() => {
     return [Math.min(1 + j, 1.6), Math.max(1 - j, 0.5)];
   }
 
-  // 描画用の伸び縮み倍率 [横, 縦]
-  function squash(p, now) {
+  // ゲームオーバーでくしゃっとつぶれる倍率 [横, 縦]
+  function crush(p, now) {
     const power = jellyPower();
-    if (!power) return [1, 1];
-    const j = p.jelly * power;
-    let sx = 1 + j, sy = 1 - j;
-    if (state === 'over' && p.crushAt !== undefined) {
-      const t = Math.min(1, (now - p.crushAt) / CRUSH_MS);
-      const e = 1 - Math.pow(1 - t, 3);
-      const wob = Math.sin(t * Math.PI * 3) * (1 - t) * 0.08;
-      sx *= 1 + (0.22 + wob) * e * Math.min(power, 1.4);
-      sy *= 1 - (0.32 + wob) * e * Math.min(power, 1.4);
-    }
-    return [Math.min(sx, 1.6), Math.max(sy, 0.5)]; // 写真の顔がわからなくなるほどはつぶさない
+    if (!power || state !== 'over' || p.crushAt === undefined) return [1, 1];
+    const t = Math.min(1, (now - p.crushAt) / CRUSH_MS);
+    const e = 1 - Math.pow(1 - t, 3);
+    const wob = Math.sin(t * Math.PI * 3) * (1 - t) * 0.08;
+    const k = Math.min(power, 1.4);
+    return [1 + (0.22 + wob) * e * k, Math.max(0.5, 1 - (0.32 + wob) * e * k)];
   }
 
   // ---- ゲームオーバー判定（ゲーム内時間で計る） ----
@@ -534,8 +637,8 @@ window.Game = (() => {
       Sfx.drop();
     }
     // 構えていた揺れを、落としたピースに引き継ぐ
-    p.jelly = held.jelly;
-    p.jellyV = held.jellyV;
+    const hj = held.jelly * jellyPower() * p.mesh.R * 0.5;
+    if (hj) SoftBody.kick(p, (ux, uy, w) => [ux * hj * w * 0.3, -uy * hj * w * 0.3]);
     held.jelly = held.jellyV = 0;
     current = next;
     next = randomSpawn();
@@ -547,8 +650,10 @@ window.Game = (() => {
   }
 
   // ---- 描画 ----
-  function drawPiece(g, spec, x, y, angle = 0, alpha = 1, zoom = 1, sx = 1, sy = 1) {
-    const { r, color } = STAGES[spec.stage - 1];
+  // badges: 配列を渡すと、バッジをその場で描かずに積んでおく（あとでまとめて一番上に描く）
+  function drawPiece(g, spec, x, y, angle = 0, alpha = 1, zoom = 1, sx = 1, sy = 1, badges = null) {
+    const { r } = STAGES[spec.stage - 1];
+    const color = spec.ojama ? OJAMA_COLOR : STAGES[spec.stage - 1].color;
     g.save();
     g.globalAlpha = alpha;
     // 下端を床に付けたまま伸び縮みさせる（つぶれても沈んで見えないように）
@@ -558,7 +663,7 @@ window.Game = (() => {
     g.scale(sx, sy); // 伸び縮みは画面の縦横方向。写真は回転しても形は縦横につぶれる
     g.rotate(angle);
     if (spec.img) {
-      const sp = spriteFor(spec.img, spec.stage);
+      const sp = spriteFor(spec.img, spec.stage, spec.ojama);
       g.drawImage(sp.c, sp.x, sp.y, sp.w, sp.h);
     } else {
       g.beginPath();
@@ -576,27 +681,55 @@ window.Game = (() => {
       g.font = `800 ${Math.max(12, r * 0.8)}px system-ui, sans-serif`;
       g.textAlign = 'center';
       g.textBaseline = 'middle';
-      g.fillText(spec.stage, 0, r * 0.05);
+      g.fillText(spec.ojama ? '×' : spec.stage, 0, r * 0.05);
     }
     g.restore();
-    // 写真のときは、回転しない段階バッジを右上に付ける（位置だけ形に合わせ、バッジ自体は変形しない）
-    if (spec.img) {
-      const br = Math.max(7, r * 0.28);
-      const bx = r * 0.72 * sx, by = -r * 0.72 * sy;
-      g.beginPath();
-      g.arc(bx, by, br, 0, Math.PI * 2);
-      g.fillStyle = color;
-      g.fill();
-      g.lineWidth = 1.5;
-      g.strokeStyle = '#fff';
-      g.stroke();
-      g.fillStyle = '#fff';
-      g.font = `800 ${br * 1.3}px system-ui, sans-serif`;
-      g.textAlign = 'center';
-      g.textBaseline = 'middle';
-      g.fillText(spec.stage, bx, by + br * 0.05);
-    }
     g.restore();
+    if (spec.img && easy() && !spec.ojama) {
+      const b = [spec.stage, x, y + r * zoom * (1 - sy), zoom, sx, sy];
+      if (badges) badges.push(b); else drawBadge(g, ...b);
+    }
+  }
+
+  // 写真のときは、回転しない段階バッジを右上に付ける（位置だけ形に合わせ、バッジ自体は変形しない）
+  // x, y: 伸び縮みの中心
+  function drawBadge(g, stage, x, y, zoom, sx, sy) {
+    const { r, color } = STAGES[stage - 1];
+    const br = Math.max(7, r * 0.28);
+    g.save();
+    g.translate(x, y);
+    g.scale(zoom, zoom);
+    const bx = r * 0.72 * sx, by = -r * 0.72 * sy;
+    g.beginPath();
+    g.arc(bx, by, br, 0, Math.PI * 2);
+    g.fillStyle = color;
+    g.fill();
+    g.lineWidth = 1.5;
+    g.strokeStyle = '#fff';
+    g.stroke();
+    g.fillStyle = '#fff';
+    g.font = `800 ${br * 1.3}px system-ui, sans-serif`;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText(stage, bx, by + br * 0.05);
+    g.restore();
+  }
+
+  // 写真がない段階の丸を、網目でゆがめられるよう画像にしておく
+  function plainSprite(stage, ojama = false) {
+    const key = ojama ? 'o' + stage : stage;
+    let sp = plainSprites.get(key);
+    if (sp) return sp;
+    const { r } = STAGES[stage - 1];
+    const px = scale * dpr, pad = 2;
+    const c = document.createElement('canvas');
+    c.width = c.height = Math.ceil((r + pad) * 2 * px);
+    const g = c.getContext('2d');
+    g.scale(px, px);
+    drawPiece(g, { stage, img: null, ojama }, r + pad, r + pad);
+    sp = { c, x: -(r + pad), y: -(r + pad), w: c.width / px, h: c.height / px };
+    plainSprites.set(key, sp);
+    return sp;
   }
 
   function popZoom(p, now) {
@@ -657,10 +790,35 @@ window.Game = (() => {
     }
 
     // ピース（ラインを超えているものは小刻みに揺らす）
+    const badges = []; // 段階の数字は、重なったピースに隠れないよう最後にまとめて描く
     for (const p of pieces) {
       const shake = p.overSince !== null ? Math.sin(now / 30) * 1.5 : 0;
-      const [sx, sy] = squash(p, now);
-      drawPiece(ctx, p, p.position.x + shake, p.position.y, p.angle, 1, popZoom(p, now), sx, sy);
+      const [sx, sy] = crush(p, now);
+      const zoom = popZoom(p, now);
+      if (p.mesh.active && jellyPower()) {
+        // 揺れている間だけ網目でゆがめて描く（止まっているときは軽い普通の描き方）
+        const x = p.position.x + shake, y = p.position.y, r = STAGES[p.stage - 1].r;
+        SoftBody.draw(ctx, p, p.img ? spriteFor(p.img, p.stage, p.ojama) : plainSprite(p.stage, p.ojama), x, y, zoom, sx, sy, y + r * zoom, scale * dpr);
+        if (p.img && easy() && !p.ojama) badges.push([p.stage, x, y + r * zoom * (1 - sy), zoom, sx, sy]);
+      } else {
+        drawPiece(ctx, p, p.position.x + shake, p.position.y, p.angle, 1, zoom, sx, sy, badges);
+      }
+    }
+    for (const b of badges) drawBadge(ctx, ...b);
+
+    // お邪魔の予告（降ってくる場所に「！」を点滅させる）
+    if (ojamaWarn && state === 'playing' && Math.floor(now / 150) % 2) {
+      ctx.save();
+      ctx.fillStyle = '#e63946';
+      ctx.beginPath();
+      ctx.arc(ojamaWarn.x, DROP_Y - 20, 16, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.font = '900 22px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('！', ojamaWarn.x, DROP_Y - 19);
+      ctx.restore();
     }
 
     // 演出
@@ -728,11 +886,13 @@ window.Game = (() => {
     if (state === 'playing') {
       acc += Math.min(now - lastFrame, 100);
       while (acc >= STEP) {
+        for (const p of pieces) if (p.touch) p.touch.clear();
         Engine.update(engine, STEP);
         simTime += STEP;
         updateJelly();
         updateHeldJelly(clampAim(aimX));
         processMerges(now);
+        if (state === 'playing') updateOjama();
         acc -= STEP;
         if (state !== 'playing') { acc = 0; break; }
       }
@@ -749,6 +909,7 @@ window.Game = (() => {
     session++;
     images = imgs;
     sprites = new Map();
+    plainSprites = new Map();
     buildLegend();
     resize();
     reset();
@@ -762,6 +923,7 @@ window.Game = (() => {
     if (rafId !== null) cancelAnimationFrame(rafId);
     rafId = null;
     sprites = new Map();
+    plainSprites = new Map();
     gameoverEl.classList.remove('show');
   }
 
@@ -770,6 +932,14 @@ window.Game = (() => {
     stop,
     onBoss: null, // ({face}) => Promise。解決したらパズルに戻る
     get jelly() { return jellyMode; },
+    get mode() { return viewMode; },
+    set mode(m) {
+      if (m !== 'easy' && m !== 'normal') return;
+      viewMode = m;
+      localStorage.setItem('gattai-mode', m);
+      sprites = new Map();
+      plainSprites = new Map(); // ふちどりの色が変わるので描き直す
+    },
     set jelly(m) {
       if (!(m in JELLY_LEVELS)) return;
       jellyMode = m;
@@ -783,8 +953,10 @@ window.Game = (() => {
     get state() { return state; },
     get score() { return score; },
     get simTime() { return simTime; },
-    get pieces() { return [...pieces].map(p => ({ stage: p.stage, x: p.position.x, y: p.position.y, photo: !!p.img, verts: p.vertices.length, angle: p.angle, jelly: p.jelly })); },
+    get pieces() { return [...pieces].map(p => ({ stage: p.stage, ojama: p.ojama, x: p.position.x, y: p.position.y, photo: !!p.img, verts: p.vertices.length, angle: p.angle, jelly: p.mesh.size, meshOn: p.mesh.active })); },
     spawn: (stage, x, y) => createPiece(makeSpec(stage), x, y),
+    spawnOjama: (level, x, y) => createPiece(makeOjamaSpec(level), x, y),
+    ojamaSoon: () => { nextOjamaAt = simTime; },
     get held() { return held.jelly; },
     gameOver: () => state === 'playing' && gameOver(),
   };
