@@ -92,6 +92,15 @@
     font-size: 26px; color: var(--wall); cursor: pointer;
   }
   .add.loading { opacity: .4; pointer-events: none; }
+  .thumb.cut { border: 0; }
+  .thumb.cut img { object-fit: contain; border-radius: 0; filter: drop-shadow(0 0 1.5px rgba(0,0,0,.35)); }
+  .kind-seg { display: inline-flex; border: 2px solid var(--wall); border-radius: 999px; overflow: hidden; margin: 0 0 6px; }
+  .kind-seg button {
+    border: 0; background: transparent; color: var(--ink); font: inherit; font-size: 13px; font-weight: 700;
+    padding: 6px 12px; min-height: 36px; cursor: pointer;
+  }
+  .kind-seg button[aria-pressed="true"] { background: var(--wall); color: #fff; }
+  .progress { margin: 6px 2px 0; font-size: 13px; color: var(--accent); font-weight: 700; }
   .register-foot { display: flex; justify-content: center; padding: 8px 0 12px; }
   #clear-all { color: #e63946; border-color: #e63946; }
 
@@ -129,7 +138,7 @@
   }
   .panel h2 { margin: 0; font-size: 26px; }
   .panel p { margin: 0 0 6px; }
-  #boss-face { width: 96px; height: 96px; border-radius: 50%; object-fit: cover; border: 4px solid #3b2a1a; }
+  #boss-face { width: 110px; height: 110px; object-fit: contain; filter: drop-shadow(0 0 2px #3b2a1a) drop-shadow(0 0 2px #3b2a1a); }
   #new-record { color: var(--accent); font-weight: 900; font-size: 18px; }
   .panel small { color: var(--muted); }
 
@@ -173,7 +182,7 @@
     <button class="icon" data-go="home" aria-label="もどる">←</button>
     <h2>写真の登録</h2>
   </div>
-  <p class="help">段階1がいちばん小さく、同じ段階どうしがくっつくと次の段階に進化します（例: 段階1＝赤ちゃん → 段階6＝おじいちゃん）。各段階に写真を10枚まで登録でき、出てくるたびにランダムで選ばれます。写真がない段階は色の丸で遊べます。</p>
+  <p class="help">段階1がいちばん小さく、同じ段階どうしがくっつくと次の段階に進化します（例: 段階1＝赤ちゃん → 段階6＝おじいちゃん）。各段階で「人」なら顔だけ、「動物」なら全体を自動で切り抜きます（切り抜きはこの端末の中で行います）。写真は10枚まで登録でき、出てくるたびにランダムで選ばれます。写真がない段階は色の丸で遊べます。</p>
   <div id="register-list"></div>
   <div class="register-foot">
     <button class="secondary" id="clear-all">写真をすべて消す</button>
@@ -218,6 +227,7 @@
 
 <script src="vendor/matter.min.js"></script>
 <script src="js/photos.js"></script>
+<script src="js/cutout.js"></script>
 <script src="js/register.js"></script>
 <script src="js/game.js"></script>
 <script>
@@ -231,6 +241,7 @@
 
   function showScreen(id) {
     document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s.id === id));
+    Toast.hide();
   }
 
   // 登録済みの写真を画像として読み込む
@@ -240,9 +251,10 @@
     const images = {};
     for (const [slot, rows] of Object.entries(bySlot)) {
       images[slot] = (await Promise.all(rows.map(async (r) => {
-        const url = URL.createObjectURL(r.blob);
+        const url = URL.createObjectURL(r.cut || r.blob);
         urls.push(url);
         const img = new Image();
+        img.hull = r.cut ? r.hull : null; // 切り抜き済みなら輪郭の形で遊ぶ（古い写真は丸）
         img.src = url;
         try { await img.decode(); return img; } catch (_) { return null; }
       }))).filter(Boolean);

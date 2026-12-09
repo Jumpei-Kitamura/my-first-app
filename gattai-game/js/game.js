@@ -96,13 +96,80 @@ window.Game = (() => {
   }
   window.addEventListener('resize', resize);
 
-  // ---- 写真ピースの絵（丸く切り抜き＋段階色の縁を一度だけ描いてキャッシュ） ----
-  let sprites = new Map(); // img -> Map(stage -> canvas)
+  // ---- 切り抜き写真の形（凸多角形）を、段階の大きさに合わせて縮尺する ----
+  // 面積が同じ段階の丸の85%になるように合わせ、細長くても中心から1.3r以内に収める
+  const shapes = new WeakMap(); // img -> Map(stage -> shape)
+  function shapeFor(img, stage) {
+    if (!img || !img.hull || img.hull.length < 3) return null;
+    let byStage = shapes.get(img);
+    if (!byStage) shapes.set(img, (byStage = new Map()));
+    let sh = byStage.get(stage);
+    if (sh) return sh;
+    const { r } = STAGES[stage - 1];
+    const h = img.hull;
+    let a2 = 0, cx = 0, cy = 0; // 面積の重心（Matter の物体の中心と同じ）
+    h.forEach(([x0, y0], i) => {
+      const [x1, y1] = h[(i + 1) % h.length];
+      const cr = x0 * y1 - x1 * y0;
+      a2 += cr; cx += (x0 + x1) * cr; cy += (y0 + y1) * cr;
+    });
+    cx /= 3 * a2; cy /= 3 * a2;
+    const area = Math.abs(a2) / 2;
+    const far = Math.max(...h.map(([x, y]) => Math.hypot(x - cx, y - cy)));
+    let k = Math.sqrt((0.85 * Math.PI * r * r) / area);
+    if (far * k > 1.3 * r) k = (1.3 * r) / far;
+    const verts = h.map(([x, y]) => ({ x: (x - cx) * k, y: (y - cy) * k }));
+    sh = {
+      verts,
+      ox: -cx * k, oy: -cy * k, w: img.naturalWidth * k, h: img.naturalHeight * k, // 画像を描く位置（中心から）
+      ext: far * k,
+      minX: Math.min(...verts.map(v => v.x)), maxX: Math.max(...verts.map(v => v.x)),
+    };
+    byStage.set(stage, sh);
+    return sh;
+  }
+
+  // ---- 写真ピースの絵（段階色の縁どりを一度だけ描いてキャッシュ） ----
+  // 戻り値: { c: canvas, x, y, w, h }（ピース中心から見た描画位置。論理座標）
+  let sprites = new Map(); // img -> Map(stage -> sprite)
   function spriteFor(img, stage) {
     let byStage = sprites.get(img);
     if (!byStage) sprites.set(img, (byStage = new Map()));
-    let c = byStage.get(stage);
-    if (c) return c;
+    let sp = byStage.get(stage);
+    if (sp) return sp;
+    const sh = shapeFor(img, stage);
+    sp = sh ? cutSprite(img, stage, sh) : roundSprite(img, stage);
+    byStage.set(stage, sp);
+    return sp;
+  }
+
+  // 切り抜き写真: 形にそって段階色のふちどり（シール風）
+  function cutSprite(img, stage, sh) {
+    const { r, color } = STAGES[stage - 1];
+    const px = scale * dpr;
+    const lw = Math.max(2, r * 0.09) * px, pad = lw + 2;
+    const w = Math.max(1, Math.round(sh.w * px)), h = Math.max(1, Math.round(sh.h * px));
+    const sil = document.createElement('canvas'); // 形だけを段階色でぬったもの
+    sil.width = w; sil.height = h;
+    const sg = sil.getContext('2d');
+    sg.drawImage(img, 0, 0, w, h);
+    sg.globalCompositeOperation = 'source-in';
+    sg.fillStyle = color;
+    sg.fillRect(0, 0, w, h);
+    const c = document.createElement('canvas');
+    c.width = Math.ceil(w + pad * 2); c.height = Math.ceil(h + pad * 2);
+    const g = c.getContext('2d');
+    for (let i = 0; i < 16; i++) {
+      const a = (i / 16) * Math.PI * 2;
+      g.drawImage(sil, pad + Math.cos(a) * lw, pad + Math.sin(a) * lw);
+    }
+    g.drawImage(img, pad, pad, w, h);
+    sil.width = sil.height = 0;
+    return { c, x: sh.ox - pad / px, y: sh.oy - pad / px, w: c.width / px, h: c.height / px };
+  }
+
+  // 切り抜きがない（古い）写真: 丸く切り抜き＋段階色の縁
+  function roundSprite(img, stage) {
     const { r, color } = STAGES[stage - 1];
     const px = Math.ceil(r * 2 * scale * dpr);
     c = document.createElement('canvas');
@@ -123,8 +190,7 @@ window.Game = (() => {
     g.lineWidth = lw;
     g.strokeStyle = color;
     g.stroke();
-    byStage.set(stage, c);
-    return c;
+    return { c, x: -r, y: -r, w: r * 2, h: r * 2 };
   }
 
   // ---- 状態 ----
@@ -153,7 +219,12 @@ window.Game = (() => {
         width: d + 'px', height: d + 'px', background: s.color,
         border: `2px solid ${s.color}`, fontSize: '10px',
       });
-      if (img) {
+      if (img && img.hull) {
+        Object.assign(span.style, {
+          background: `url("${img.src}") center / contain no-repeat`, border: 0, borderRadius: 0,
+          filter: `drop-shadow(0 0 1.5px ${s.color}) drop-shadow(0 0 1px ${s.color})`,
+        });
+      } else if (img) {
         span.style.backgroundImage = `url("${img.src}")`;
         span.style.backgroundSize = 'cover';
         span.style.backgroundPosition = 'center';
@@ -194,7 +265,10 @@ window.Game = (() => {
 
   function createPiece(spec, x, y) {
     const { r } = STAGES[spec.stage - 1];
-    const body = Bodies.circle(x, y, r, { restitution: 0.15, friction: 0.3, density: 0.001 });
+    const opts = { restitution: 0.15, friction: 0.3, density: 0.001 };
+    const sh = shapeFor(spec.img, spec.stage);
+    // 切り抜き写真は輪郭の凸多角形で転がる。重心が中心になるよう作ってあるので見た目とずれない
+    const body = sh ? Bodies.fromVertices(x, y, [sh.verts.map(v => ({ ...v }))], opts) : Bodies.circle(x, y, r, opts);
     body.stage = spec.stage;
     body.img = spec.img;
     body.bornAt = simTime;
@@ -355,7 +429,9 @@ window.Game = (() => {
   }
   function clampAim(x) {
     const r = STAGES[current.stage - 1].r;
-    return Math.max(WALL + r, Math.min(W - WALL - r, x));
+    const sh = shapeFor(current.img, current.stage);
+    const left = sh ? -sh.minX : r, right = sh ? sh.maxX : r;
+    return Math.max(WALL + left, Math.min(W - WALL - right, x));
   }
   canvas.addEventListener('pointerdown', (e) => {
     if (!e.isPrimary) return;
@@ -406,7 +482,8 @@ window.Game = (() => {
     g.scale(sx, sy); // 伸び縮みは画面の縦横方向。写真は回転しても形は縦横につぶれる
     g.rotate(angle);
     if (spec.img) {
-      g.drawImage(spriteFor(spec.img, spec.stage), -r, -r, r * 2, r * 2);
+      const sp = spriteFor(spec.img, spec.stage);
+      g.drawImage(sp.c, sp.x, sp.y, sp.w, sp.h);
     } else {
       g.beginPath();
       g.arc(0, 0, r, 0, Math.PI * 2);
@@ -560,7 +637,8 @@ window.Game = (() => {
     nextCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     nextCtx.clearRect(0, 0, 36, 36);
     nextCtx.translate(18, 18);
-    const nk = 16 / STAGES[next.stage - 1].r;
+    const nsh = shapeFor(next.img, next.stage);
+    const nk = 16 / (nsh ? nsh.ext : STAGES[next.stage - 1].r);
     nextCtx.scale(nk, nk);
     drawPiece(nextCtx, next, 0, 0);
   }
@@ -626,7 +704,7 @@ window.Game = (() => {
     get state() { return state; },
     get score() { return score; },
     get simTime() { return simTime; },
-    get pieces() { return [...pieces].map(p => ({ stage: p.stage, x: p.position.x, y: p.position.y, photo: !!p.img, jelly: p.jelly })); },
+    get pieces() { return [...pieces].map(p => ({ stage: p.stage, x: p.position.x, y: p.position.y, photo: !!p.img, verts: p.vertices.length, angle: p.angle, jelly: p.jelly })); },
     spawn: (stage, x, y) => createPiece(makeSpec(stage), x, y),
     gameOver: () => state === 'playing' && gameOver(),
   };

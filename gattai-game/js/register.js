@@ -6,6 +6,11 @@ window.RegisterScreen = (() => {
   const listEl = document.getElementById('register-list');
   let urls = [];
   let busy = false;
+  let progress = null; // { slot, text } 切り抜き中の表示
+
+  // 段階ごとに「人（顔だけ）」「動物（全体）」を選ぶ。ラスボスは顔だけ
+  const KINDS = [{ id: 'face', label: '👤 人（顔）' }, { id: 'whole', label: '🐾 動物（全体）' }];
+  const kindOf = slotId => (slotId === 'boss' ? 'face' : localStorage.getItem('gattai-kind-' + slotId) || 'face');
 
   function freeUrls() {
     urls.forEach(u => URL.revokeObjectURL(u));
@@ -43,11 +48,28 @@ window.RegisterScreen = (() => {
       head.append(size, title, el('span', 'count', `${photos.length} / ${MAX_PER_SLOT}`));
       row.appendChild(head);
 
+      if (!isBoss) {
+        const seg = el('div', 'kind-seg');
+        seg.setAttribute('role', 'group');
+        seg.setAttribute('aria-label', `${slot.label}の切り抜き方`);
+        for (const k of KINDS) {
+          const b = el('button', null, k.label);
+          b.setAttribute('aria-pressed', kindOf(slot.id) === k.id);
+          b.addEventListener('click', () => {
+            localStorage.setItem('gattai-kind-' + slot.id, k.id);
+            seg.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b));
+            Cutout.warmUp(k.id);
+          });
+          seg.appendChild(b);
+        }
+        row.appendChild(seg);
+      }
+
       const strip = el('div', 'strip');
       for (const p of photos) {
-        const url = URL.createObjectURL(p.blob);
+        const url = URL.createObjectURL(p.cut || p.blob);
         urls.push(url);
-        const th = el('div', 'thumb');
+        const th = el('div', 'thumb' + (p.cut ? ' cut' : ''));
         if (!isBoss) th.style.borderColor = STAGE_COLOR[i];
         const img = el('img');
         img.alt = '';
@@ -71,6 +93,7 @@ window.RegisterScreen = (() => {
         strip.appendChild(add);
       }
       row.appendChild(strip);
+      if (progress && progress.slot === slot.id) row.appendChild(el('p', 'progress', progress.text));
       listEl.appendChild(row);
     });
   }
@@ -78,17 +101,36 @@ window.RegisterScreen = (() => {
   async function addPhotos(slot, files) {
     if (!files.length || busy) return;
     busy = true;
+    const kind = kindOf(slot.id);
+    const setProgress = (text) => {
+      progress = { slot: slot.id, text };
+      const row = listEl.querySelector(`[data-slot="${slot.id}"]`);
+      if (!row) return;
+      let p = row.querySelector('.progress');
+      if (!p) row.appendChild(p = el('p', 'progress'));
+      p.textContent = text;
+    };
     listEl.querySelectorAll('.add').forEach(a => a.classList.add('loading')); // 処理中は他の段階も押せなくする
+    setProgress('AIを準備しています…（はじめてのときは少し時間がかかります）');
     try {
-      const { added, overLimit, failed } = await PhotoStore.add(slot.id, files);
+      const what = kind === 'whole' ? '動物' : '顔';
+      const { added, overLimit, failed, notFound } = await PhotoStore.add(slot.id, files, kind, (i, n) =>
+        setProgress(`${what}を切り抜いています… ${n > 1 ? `（${i + 1} / ${n}枚目）` : ''}`));
       const notes = [];
+      if (notFound) {
+        notes.push(kind === 'whole'
+          ? `${notFound}枚は動物が見つかりませんでした。動物の全身がはっきり写った写真を選びなおしてください（犬・猫・鳥・馬・牛・羊に対応）`
+          : `${notFound}枚は顔が見つかりませんでした。顔が正面に大きく写った写真を選びなおしてください`);
+      }
       if (overLimit) notes.push(`${MAX_PER_SLOT}枚をこえた${overLimit}枚は追加しませんでした`);
       if (failed) notes.push(`${failed}枚は読み込めませんでした（JPEG・PNGなどの写真を選んでください）`);
-      if (notes.length) Toast.show(`${slot.label}: ${added}枚追加。` + notes.join('。'));
+      if (notes.length) Toast.show(`${slot.label}: ${added}枚追加。` + notes.join('。'), null, null, 9000);
+      else Toast.show(`${slot.label}に${added}枚追加しました`);
     } catch (err) {
-      Toast.show('写真を保存できませんでした: ' + err.message);
+      Toast.show('写真を切り抜けませんでした（AIを読み込めませんでした）: ' + err.message);
     } finally {
       busy = false;
+      progress = null;
       render();
     }
   }
@@ -127,14 +169,14 @@ window.Toast = (() => {
     action = null;
     clearTimeout(timer);
   }
-  function show(text, buttonLabel, onClick) {
+  function show(text, buttonLabel, onClick, ms) {
     msg.textContent = text;
     btn.hidden = !buttonLabel;
     btn.textContent = buttonLabel || '';
     action = onClick || null;
     box.classList.add('show');
     clearTimeout(timer);
-    timer = setTimeout(hide, buttonLabel ? 6000 : 4000);
+    timer = setTimeout(hide, ms || (buttonLabel ? 6000 : 4000));
   }
   return { show, hide };
 })();

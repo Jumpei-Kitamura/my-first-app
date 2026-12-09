@@ -60,7 +60,7 @@ window.PhotoStore = (() => {
     }
   }
 
-  // 全写真を { slotId: [{id, slot, blob}] } の形で返す
+  // 全写真を { slotId: [{id, slot, blob, cut?, hull?, kind?}] } の形で返す（cut がない古い写真は丸く切って使う）
   async function all() {
     const rows = await tx('readonly', (s, done) => { s.getAll().onsuccess = e => done(e.target.result); });
     const bySlot = Object.fromEntries(SLOTS.map(s => [s.id, []]));
@@ -101,27 +101,41 @@ window.PhotoStore = (() => {
     }
   }
 
-  // 追加。先に全部縮小してから、枚数の確認と保存を1つのトランザクションで行う
-  // 戻り値: { added, overLimit, failed }
-  async function add(slot, files) {
-    const blobs = [];
-    let failed = 0;
-    for (const f of files) {
-      try { blobs.push(await shrink(f)); } catch (_) { failed++; }
+  // 追加。先に全部縮小・切り抜きしてから、枚数の確認と保存を1つのトランザクションで行う
+  // kind: 'face'（人・顔だけ）/ 'whole'（動物・全体）
+  // 戻り値: { added, overLimit, failed, notFound }
+  async function add(slot, files, kind, onProgress) {
+    // 入りきらない分は、時間のかかる切り抜きの前に外しておく（最終確認は保存時にもう一度する）
+    const have = await tx('readonly', (s, done) => { s.index('slot').count(slot).onsuccess = e => done(e.target.result); });
+    const skipped = Math.max(0, files.length - Math.max(0, MAX_PER_SLOT - have));
+    files = files.slice(0, files.length - skipped);
+    const rows = [];
+    let failed = 0, notFound = 0;
+    for (const [i, f] of files.entries()) {
+      if (onProgress) onProgress(i, files.length);
+      let blob;
+      try { blob = await shrink(f); } catch (_) { failed++; continue; }
+      try {
+        const { cut, hull } = await Cutout.process(blob, kind);
+        rows.push({ slot, kind, blob, cut, hull, createdAt: Date.now() });
+      } catch (err) {
+        if (err instanceof Cutout.CutoutError) notFound++;
+        else throw err; // AIの読み込み失敗などは呼び出し側で知らせる
+      }
     }
     let added = 0;
-    if (blobs.length) {
+    if (rows.length) {
       // 古い Safari でもトランザクションが閉じないよう、Promise ではなくコールバックの中で追加する
       added = await tx('readwrite', (s, done) => {
         s.index('slot').count(slot).onsuccess = (e) => {
           const room = Math.max(0, MAX_PER_SLOT - e.target.result);
-          const list = blobs.slice(0, room);
-          for (const blob of list) s.add({ slot, blob, createdAt: Date.now() });
+          const list = rows.slice(0, room);
+          for (const row of list) s.add(row);
           done(list.length);
         };
       });
     }
-    return { added, overLimit: blobs.length - added, failed };
+    return { added, overLimit: rows.length - added + skipped, failed, notFound };
   }
 
   const remove = id => tx('readwrite', s => { s.delete(id); });
