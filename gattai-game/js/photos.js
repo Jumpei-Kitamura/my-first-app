@@ -1,7 +1,7 @@
 // 写真の保存（端末内の IndexedDB のみ。サーバーには送らない）
 // slot: 'stage1' 〜 'stage6' と 'boss'
-window.PhotoStore = (() => {
-  const DB_NAME = 'gattai-game';
+// PhotoStore: 写真セット（管理者が登録・配布）/ SnapStore: その場で撮った顔（撮り直すまで残す）。中身の形は同じで、保存先だけ別
+function makePhotoStore(DB_NAME) {
   const STORE = 'photos';
   const MAX_PER_SLOT = 10;
   const MAX_SIDE = 800; // 保存前に長辺をこのサイズまで縮める
@@ -138,6 +138,21 @@ window.PhotoStore = (() => {
     return { added, overLimit: rows.length - added + skipped, failed, notFound };
   }
 
+  // その場で撮る用: 1枚を縮小・切り抜きだけして返す（保存しない）。見つからなければ Cutout.CutoutError
+  async function prepare(file, kind) {
+    const blob = await shrink(file);
+    const { cut, hull } = await Cutout.process(blob, kind);
+    return { kind, blob, cut, hull };
+  }
+
+  // 全部を入れ替える（rows: [{slot, kind, blob, cut, hull}]）。1つのトランザクションなので、失敗しても前の写真が残る
+  const replaceAll = rows => tx('readwrite', (s) => {
+    s.clear();
+    for (const r of rows) s.add({ ...r, createdAt: Date.now() });
+  });
+
+  const count = async () => Object.values(await all()).reduce((a, r) => a + r.length, 0);
+
   const remove = id => tx('readwrite', s => { s.delete(id); });
   const restore = record => tx('readwrite', s => { s.put(record); }); // 「元に戻す」用
   const clearAll = () => tx('readwrite', s => { s.clear(); });
@@ -247,5 +262,7 @@ window.PhotoStore = (() => {
     return { done, failed, skipped };
   }
 
-  return { SLOTS, MAX_PER_SLOT, all, add, remove, restore, clearAll, persist, exportSet, importSet, recutAll, SetError };
-})();
+  return { SLOTS, MAX_PER_SLOT, all, count, add, prepare, replaceAll, remove, restore, clearAll, persist, exportSet, importSet, recutAll, SetError };
+}
+window.PhotoStore = makePhotoStore('gattai-game');
+window.SnapStore = makePhotoStore('gattai-game-snap');

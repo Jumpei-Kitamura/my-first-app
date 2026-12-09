@@ -106,6 +106,50 @@
   #home .mode-help { font-size: 12px; color: var(--muted); margin: -4px 0 0; text-align: center; }
   #home .photo-status { font-size: 14px; color: var(--muted); margin: 0; text-align: center; }
   [hidden] { display: none !important; }
+
+  /* 最初の画面 */
+  #start { justify-content: center; gap: 14px; text-align: center; }
+  #start h1 { font-size: 36px; margin: 0 0 4px; letter-spacing: .06em; }
+  #start .sub { margin: 0 0 14px; color: var(--muted); font-size: 15px; }
+  .choice {
+    width: 290px; border-radius: 22px; padding: 16px 18px; text-align: left;
+    background: #fff; border: 3px solid var(--wall); color: var(--ink);
+    display: flex; align-items: center; gap: 14px;
+  }
+  .choice.main { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .choice .ic { font-size: 34px; }
+  .choice b { display: block; font-size: 19px; }
+  .choice small { display: block; font-size: 12.5px; margin-top: 3px; opacity: .85; line-height: 1.45; }
+  #home { position: relative; }
+  #home-back { position: absolute; top: calc(6px + env(safe-area-inset-top)); left: max(8px, env(safe-area-inset-left)); }
+  #home .source { font-size: 13px; font-weight: 800; color: var(--accent); background: #fff; border-radius: 999px; padding: 4px 12px; margin: 0; }
+
+  /* その場で撮る */
+  #shoot { max-width: 480px; margin: 0 auto; gap: 10px; text-align: center; }
+  #shoot-step { font-size: 14px; color: var(--muted); font-weight: 700; }
+  .shoot-title { display: flex; align-items: center; gap: 10px; }
+  .shoot-title b { font-size: 22px; }
+  #shoot-hint { font-size: 13px; color: var(--muted); margin: -4px 0 0; }
+  #shoot-preview {
+    width: 220px; height: 220px; border-radius: 50%; background: #fff; border: 3px dashed var(--wall);
+    display: flex; align-items: center; justify-content: center; flex: 0 0 auto;
+  }
+  #shoot-preview.boss { background: #3b2a1a; }
+  #shoot-img { max-width: 86%; max-height: 86%; filter: drop-shadow(0 0 2px rgba(0,0,0,.35)); }
+  #shoot-msg { font-size: 14px; color: var(--muted); margin: 0; min-height: 2.8em; max-width: 320px; line-height: 1.4; }
+  #shoot-msg.error { color: #c62f3c; font-weight: 700; }
+  .shoot-actions { display: flex; flex-direction: column; gap: 10px; width: 250px; }
+  .shoot-actions .row { display: flex; gap: 8px; }
+  .shoot-actions .row button { flex: 1; padding-left: 8px; padding-right: 8px; }
+  #shoot-skip { background: none; border: 0; color: var(--muted); text-decoration: underline; font-size: 14px; min-height: 40px; }
+  #shoot-dots { display: flex; gap: 6px; margin-top: auto; padding-bottom: 14px; }
+  .sdot {
+    width: 34px; height: 34px; border-radius: 50%; border: 3px solid; background: #fff; overflow: hidden;
+    display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 800; color: var(--muted);
+  }
+  .sdot img { width: 100%; height: 100%; object-fit: contain; }
+  .sdot.now { transform: scale(1.18); box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--ink); }
+  .sdot.skipped { opacity: .35; }
   #clear-all { color: #e63946; border-color: #e63946; }
 
   /* プレイ */
@@ -181,12 +225,64 @@
 </head>
 <body>
 
-<!-- ホーム -->
-<div class="screen active" id="home">
+<!-- 最初の画面: どの写真で遊ぶか選ぶ -->
+<div class="screen active" id="start">
   <h1>がったいゲーム</h1>
   <p class="sub">同じ段階の写真をくっつけて進化させよう</p>
+  <button class="choice main" id="pick-snap">
+    <span class="ic">📷</span>
+    <span><b>その場で撮って遊ぶ</b><small>そこにいる人やペットの顔をカメラで撮って、ブロックにする</small></span>
+  </button>
+  <button class="choice" id="pick-set">
+    <span class="ic">🖼</span>
+    <span><b>写真セットで遊ぶ</b><small>配られた写真セットの顔で遊ぶ</small></span>
+  </button>
+</div>
+
+<!-- 前に撮った顔があるとき -->
+<div class="overlay" id="snap-choice">
+  <div class="panel">
+    <h2 style="font-size:20px">前に撮った顔があります</h2>
+    <p id="snap-choice-count"></p>
+    <button class="primary" id="snap-use">前の顔で遊ぶ</button>
+    <button class="secondary" id="snap-retake">📷 撮り直す</button>
+    <button class="secondary" id="snap-cancel">やめる</button>
+  </div>
+</div>
+
+<!-- その場で撮る -->
+<div class="screen" id="shoot">
+  <div class="bar">
+    <button class="icon" id="shoot-back" aria-label="もどる">←</button>
+    <h2>顔をとろう</h2>
+    <span id="shoot-step"></span>
+  </div>
+  <div class="shoot-title"><span class="size-dot" id="shoot-dot"></span><b id="shoot-label"></b></div>
+  <p id="shoot-hint"></p>
+  <div class="kind-seg" id="shoot-kind" role="group" aria-label="切り抜き方"></div>
+  <div id="shoot-preview"><img id="shoot-img" alt="" hidden></div>
+  <p id="shoot-msg" role="status"></p>
+  <div class="shoot-actions">
+    <button class="primary" id="shoot-next" hidden></button>
+    <div class="row">
+      <button class="primary" id="shoot-camera">📷 撮る</button>
+      <button class="secondary" id="shoot-album">🖼 アルバム</button>
+    </div>
+    <button id="shoot-skip"></button>
+    <input type="file" id="shoot-camera-file" accept="image/*" capture="environment" hidden>
+    <input type="file" id="shoot-album-file" accept="image/*" hidden>
+  </div>
+  <div id="shoot-dots"></div>
+</div>
+
+<!-- ホーム -->
+<div class="screen" id="home">
+  <button class="icon" id="home-back" aria-label="最初の画面へ">←</button>
+  <h1>がったいゲーム</h1>
+  <p class="source" id="source-badge"></p>
   <div class="menu">
     <button class="primary" id="go-play">あそぶ</button>
+    <button class="secondary" id="go-reshoot" hidden>📷 撮り直す</button>
     <button class="secondary" id="go-import">写真セットを読みこむ</button>
     <button class="secondary" id="go-register" hidden>写真を登録（管理者）</button>
     <input type="file" id="import-file" accept=".json,application/json" hidden>
@@ -209,7 +305,7 @@
     </div>
   </div>
   <p class="note">写真はこの端末の中だけに保存され、インターネットには送られません。</p>
-  <p class="note">※ Safariでは、しばらく（7日ほど）開かないと写真が消えることがあります。共有ボタンから「ホーム画面に追加」して遊ぶと消えにくくなります。消えたときは、写真セットをもう一度読みこんでください。</p>
+  <p class="note" id="safari-note">※ Safariでは、しばらく（7日ほど）開かないと写真が消えることがあります。共有ボタンから「ホーム画面に追加」して遊ぶと消えにくくなります。消えたときは、写真セットをもう一度読みこんでください。</p>
 </div>
 
 <!-- 写真の登録 -->
@@ -281,6 +377,7 @@
 <script src="js/photos.js"></script>
 <script src="js/cutout.js"></script>
 <script src="js/register.js"></script>
+<script src="js/shoot.js"></script>
 <script src="js/softbody.js"></script>
 <script src="js/game.js"></script>
 <script src="js/boss.js"></script>
@@ -295,20 +392,33 @@
 
   // 登録画面は管理者だけ（URL の末尾に ?admin を付けて開く）。鍵ではなく、遊ぶ人が迷わないように隠すだけ
   const isAdmin = new URLSearchParams(location.search).has('admin');
-  document.getElementById('go-register').hidden = !isAdmin;
+
+  // どの写真で遊ぶか（最初の画面で選ぶ）。'snap' = その場で撮った顔 / 'set' = 写真セット
+  let source = 'set';
+  const store = () => (source === 'snap' ? SnapStore : PhotoStore);
+
+  // ホームの表示を、選んだ写真に合わせる
+  function showSource() {
+    const snap = source === 'snap';
+    document.getElementById('source-badge').textContent = snap ? '📷 撮った顔で遊ぶ' : '🖼 写真セットで遊ぶ';
+    document.getElementById('go-reshoot').hidden = !snap;
+    document.getElementById('go-import').hidden = snap;
+    document.getElementById('go-register').hidden = snap || !isAdmin;
+    document.getElementById('safari-note').hidden = snap;
+  }
 
   // ホームに、今入っている写真の枚数を出す
   async function showPhotoStatus() {
     const el = document.getElementById('photo-status');
     try {
-      const bySlot = await PhotoStore.all();
-      const n = Object.values(bySlot).reduce((a, r) => a + r.length, 0);
-      el.textContent = n ? `写真 ${n}枚 が入っています` : 'まだ写真がありません（色の丸で遊べます）';
+      const n = await store().count();
+      el.textContent = n
+        ? (source === 'snap' ? `撮った顔 ${n}枚 で遊びます` : `写真 ${n}枚 が入っています`)
+        : 'まだ写真がありません（色の丸で遊べます）';
     } catch (_) {
       el.textContent = '';
     }
   }
-  showPhotoStatus();
 
   // 写真セットの読みこみ（端末の写真はすべて入れ替わる）
   const importBtn = document.getElementById('go-import');
@@ -367,7 +477,7 @@
   // 登録済みの写真を画像として読み込む
   async function loadImages() {
     const urls = [];
-    const bySlot = await PhotoStore.all();
+    const bySlot = await store().all();
     const images = {};
     for (const [slot, rows] of Object.entries(bySlot)) {
       images[slot] = (await Promise.all(rows.map(async (r) => {
@@ -413,9 +523,54 @@
     freePhotoUrls();
     RegisterScreen.hide();
     BossBattle.stop();
+    showSource();
     showScreen('home');
     showPhotoStatus();
   }
+
+  // ---- 最初の画面 ----
+  function goStart() {
+    nav++;
+    showScreen('start');
+  }
+
+  // 撮る画面へ。back: やめたときに戻る画面
+  function goShoot(back) {
+    nav++;
+    showScreen('shoot');
+    ShootScreen.start({
+      onDone: (n) => {
+        source = 'snap';
+        goHome();
+        Toast.show(n ? `撮った顔 ${n}枚 をブロックにしました` : '顔なし（色の丸）で遊びます');
+      },
+      onCancel: () => (back === 'home' ? goHome() : goStart()),
+    });
+  }
+
+  const snapChoice = document.getElementById('snap-choice');
+  document.getElementById('pick-snap').addEventListener('click', async () => {
+    const n = await SnapStore.count().catch(() => 0);
+    if (!n) { goShoot('start'); return; }
+    document.getElementById('snap-choice-count').textContent = `${n}枚 の顔が入っています`;
+    snapChoice.classList.add('show');
+  });
+  document.getElementById('snap-use').addEventListener('click', () => {
+    snapChoice.classList.remove('show');
+    source = 'snap';
+    goHome();
+  });
+  document.getElementById('snap-retake').addEventListener('click', () => {
+    snapChoice.classList.remove('show');
+    goShoot('start');
+  });
+  document.getElementById('snap-cancel').addEventListener('click', () => snapChoice.classList.remove('show'));
+  document.getElementById('pick-set').addEventListener('click', () => {
+    source = 'set';
+    goHome();
+  });
+  document.getElementById('home-back').addEventListener('click', goStart);
+  document.getElementById('go-reshoot').addEventListener('click', () => goShoot('home'));
 
   function goRegister() {
     nav++;
