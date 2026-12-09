@@ -28,7 +28,7 @@ window.Game = (() => {
   const MAX_STAGE = STAGES.length;           // 6
   // 落とすブロックの出やすさ（%）。小さいほど出やすく、段階5・6は落ちてこない（合体でだけできる）
   const SPAWN_WEIGHTS = [45, 32, 18, 5, 0, 0];
-  const MORPH_MS = 700; // 合体の変身にかける時間（ゲーム内時間）
+  const MORPH_MS = 1000; // 合体の変身にかける時間（ゲーム内時間）
   const MERGE_POINTS = [0, 1, 3, 6, 10, 15]; // 段階nが生まれたときの点（index = 生まれた段階-1）
   const FINAL_BONUS = 50;                    // 段階6どうしが消えたときのボーナス
 
@@ -53,10 +53,10 @@ window.Game = (() => {
   // 大きさは段階と同じ（レベル n = 段階 n の大きさ）。得点にはならない
   const OJAMA_COLOR = '#5b5b66';
   const OJAMA_START_LEVEL = 4;   // 段階4の大きさで降ってくる
-  const OJAMA_FIRST_MS = 15000;          // ゲーム開始から最初に降るまで（ゲーム内時間）
-  const OJAMA_GAP_MS = [10000, 20000];   // その後の間隔（この範囲でランダム）
+  const OJAMA_FIRST_MS = 8000;           // ゲーム開始から最初に降るまで（ゲーム内時間）
+  const OJAMA_GAP_MS = [5000, 10000];    // その後の間隔（この範囲でランダム）
   const OJAMA_WARN_MS = 1000;
-  const OJAMA_MAX = 3;                   // 同時にいられる数
+  const OJAMA_MAX = 4;                   // 同時にいられる数
   const OJAMA_POP_MARGIN = 14;           // 合体した場所からこの距離（ふち同士）までのお邪魔は消える // ゲームオーバーでくしゃっとつぶれる時間
 
   // ---- DOM ----
