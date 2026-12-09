@@ -132,9 +132,9 @@ window.Cutout = (() => {
       const fx0 = Math.min(...xs) * sx, fx1 = Math.max(...xs) * sx;
       const fy0 = Math.min(...ys) * sy, fy1 = Math.max(...ys) * sy;
       const fw = fx1 - fx0, fh = fy1 - fy0;
-      const left = fx0 - fw * 0.7, right = fx1 + fw * 0.7, top = fy0 - fh * 0.9;
+      const left = fx0 - fw * 0.9, right = fx1 + fw * 0.9, top = fy0 - fh * 1.2;
       const chin = fy1 + fh * 0.08;     // 顔の肌・めがね等はあごまで
-      const hairBottom = fy1 + fh * 0.5; // 長い髪はあごの下まで少し入れる
+      const hairBottom = fy1 + fh * 0.8; // 長い髪はあごの下まで入れる
       const hairM = masks[1].getAsFloat32Array();
       const faceM = masks[3].getAsFloat32Array();
       const otherM = masks[5].getAsFloat32Array();
@@ -167,7 +167,9 @@ window.Cutout = (() => {
     // 顔の中心を含むかたまりだけを残す
     const cx = xs.reduce((a, b) => a + b, 0) / xs.length, cy = ys.reduce((a, b) => a + b, 0) / ys.length;
     const seed = Math.round(cy * mh / src.height) * mw + Math.round(cx * mw / src.width);
-    return cutByAlpha(src, alpha, mw, mh, seed, 'うまく切り抜けませんでした', 0.005);
+    // 髪は少し自信がなくても入れ、まわりを顔の幅の約7%広げて切る（髪の先やまわりも少し残す）
+    const faceW = (Math.max(...xs) - Math.min(...xs)) * mw / src.width;
+    return cutByAlpha(src, alpha, mw, mh, seed, 'うまく切り抜けませんでした', 0.005, { thr: 0.35, grow: Math.max(3, faceW * 0.07) });
   }
 
   // 顔を見つけて、いちばん大きい顔の輪郭（元画像の座標）を返す
@@ -254,26 +256,29 @@ window.Cutout = (() => {
   }
 
   // 確からしさのマスク（alpha、mw×mh）から切り抜く。seed >= 0 ならその点を含むかたまり、-1 ならいちばん大きいかたまりを使う
-  function cutByAlpha(src, alpha, mw, mh, seed, notFoundMsg, minFrac = 0.03) {
+  // opts.thr: かたまりとみなす確からしさ / opts.grow: まわりを何画素（マスクの画素）広げて切るか
+  function cutByAlpha(src, alpha, mw, mh, seed, notFoundMsg, minFrac = 0.03, opts = {}) {
+    const thr = opts.thr || 0.5, grow = opts.grow || 0;
     // いちばん大きいかたまり（4近傍）だけを残す
     const comp = new Int32Array(mw * mh).fill(-1);
     let bestId = -1, bestSize = 0;
     const stack = [];
     for (let s = 0, id = 0; s < alpha.length; s++) {
-      if (alpha[s] < 0.5 || comp[s] !== -1) continue;
+      if (alpha[s] < thr || comp[s] !== -1) continue;
       let size = 0;
       comp[s] = id; stack.push(s);
       while (stack.length) {
         const p = stack.pop(); size++;
         const x = p % mw, y = (p / mw) | 0;
         for (const q of [x > 0 ? p - 1 : -1, x < mw - 1 ? p + 1 : -1, y > 0 ? p - mw : -1, y < mh - 1 ? p + mw : -1]) {
-          if (q >= 0 && comp[q] === -1 && alpha[q] >= 0.5) { comp[q] = id; stack.push(q); }
+          if (q >= 0 && comp[q] === -1 && alpha[q] >= thr) { comp[q] = id; stack.push(q); }
         }
       }
       if (seed >= 0 ? comp[seed] === id : size > bestSize) { bestSize = size; bestId = id; }
       id++;
     }
     if (bestId < 0 || bestSize < mw * mh * minFrac) throw new CutoutError(notFoundMsg);
+    if (grow > 0) return cutGrown(src, comp, bestId, mw, mh, grow);
 
     // かたまりの範囲と、その外周の点（凸包の材料）
     let x0 = mw, y0 = mh, x1 = 0, y1 = 0;
@@ -320,6 +325,72 @@ window.Cutout = (() => {
     g.drawImage(mc, bx0, by0, bx1 - bx0, by1 - by0, 0, 0, c.width, c.height);
     mc.width = mc.height = 0;
 
+    const local = edge.map(([x, y]) => [(x - bx0) * sx * k, (y - by0) * sy * k]);
+    const hull = simplify(convexHull(local), MAX_VERTS);
+    return { canvas: c, hull };
+  }
+
+  // かたまりのまわりを grow 画素ぶん広げて切り抜く（髪の先や、まわりの少しの背景まで入れる）
+  // 外側の feather 画素はだんだん透明にして、境目をやわらかくする
+  function cutGrown(src, comp, id, mw, mh, grow) {
+    const feather = Math.max(2, grow * 0.35);
+    const far = grow + feather;
+    // かたまりからの距離（2回なぞる近似。斜めは √2）
+    const dist = new Float32Array(mw * mh);
+    for (let p = 0; p < dist.length; p++) dist[p] = comp[p] === id ? 0 : 1e9;
+    const D2 = Math.SQRT2;
+    for (let y = 0; y < mh; y++) for (let x = 0; x < mw; x++) {
+      const p = y * mw + x;
+      let d = dist[p];
+      if (d === 0) continue;
+      if (x > 0) d = Math.min(d, dist[p - 1] + 1);
+      if (y > 0) {
+        d = Math.min(d, dist[p - mw] + 1);
+        if (x > 0) d = Math.min(d, dist[p - mw - 1] + D2);
+        if (x < mw - 1) d = Math.min(d, dist[p - mw + 1] + D2);
+      }
+      dist[p] = d;
+    }
+    for (let y = mh - 1; y >= 0; y--) for (let x = mw - 1; x >= 0; x--) {
+      const p = y * mw + x;
+      let d = dist[p];
+      if (d === 0) continue;
+      if (x < mw - 1) d = Math.min(d, dist[p + 1] + 1);
+      if (y < mh - 1) {
+        d = Math.min(d, dist[p + mw] + 1);
+        if (x < mw - 1) d = Math.min(d, dist[p + mw + 1] + D2);
+        if (x > 0) d = Math.min(d, dist[p + mw - 1] + D2);
+      }
+      dist[p] = d;
+    }
+    // 広げた範囲・外周の点・透明度
+    const mc = document.createElement('canvas');
+    mc.width = mw; mc.height = mh;
+    const mg = mc.getContext('2d');
+    const img = mg.createImageData(mw, mh);
+    let x0 = mw, y0 = mh, x1 = 0, y1 = 0;
+    const edge = [];
+    const solid = grow + feather * 0.5; // 当たり判定はふわっと消える途中まで
+    for (let y = 0; y < mh; y++) for (let x = 0; x < mw; x++) {
+      const p = y * mw + x, d = dist[p];
+      if (d > far) continue;
+      img.data[p * 4 + 3] = d <= grow ? 255 : Math.round(255 * (1 - (d - grow) / feather));
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      if (d <= solid && (x === 0 || y === 0 || x === mw - 1 || y === mh - 1 ||
+          dist[p - 1] > solid || dist[p + 1] > solid || dist[p - mw] > solid || dist[p + mw] > solid)) {
+        edge.push([x + 0.5, y + 0.5]);
+      }
+    }
+    mg.putImageData(img, 0, 0);
+    const sx = src.width / mw, sy = src.height / mh;
+    const bx0 = x0, by0 = y0, bx1 = x1 + 1, by1 = y1 + 1;
+    const { c, k } = outCanvas((bx1 - bx0) * sx, (by1 - by0) * sy);
+    const g = c.getContext('2d');
+    g.drawImage(src, bx0 * sx, by0 * sy, (bx1 - bx0) * sx, (by1 - by0) * sy, 0, 0, c.width, c.height);
+    g.globalCompositeOperation = 'destination-in';
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(mc, bx0, by0, bx1 - bx0, by1 - by0, 0, 0, c.width, c.height);
+    mc.width = mc.height = 0;
     const local = edge.map(([x, y]) => [(x - bx0) * sx * k, (y - by0) * sy * k]);
     const hull = simplify(convexHull(local), MAX_VERTS);
     return { canvas: c, hull };

@@ -212,6 +212,7 @@ window.PhotoStore = (() => {
         blob,
         cut: cut ? blob : null,
         hull: cut ? p.hull : null,
+        fromSet: true, // 写真セットから読みこんだもの（元の写真がないので切り抜き直せない）
         createdAt: Date.now(),
       });
     }
@@ -224,5 +225,27 @@ window.PhotoStore = (() => {
     return rows.length;
   }
 
-  return { SLOTS, MAX_PER_SLOT, all, add, remove, restore, clearAll, persist, exportSet, importSet, SetError };
+  // 登録したときの元の写真から、今の切り抜き方で作り直す（管理者用）
+  // 戻り値: { done, failed, skipped }（skipped: 元の写真がないもの）
+  async function recutAll(onProgress) {
+    const bySlot = await all();
+    const rows = Object.values(bySlot).flat();
+    let done = 0, failed = 0, skipped = 0;
+    for (const [i, r] of rows.entries()) {
+      if (onProgress) onProgress(i, rows.length);
+      const kind = r.slot === 'boss' ? 'face' : r.kind;
+      if (r.fromSet || !kind || !r.blob) { skipped++; continue; }
+      try {
+        const { cut, hull } = await Cutout.process(r.blob, kind);
+        await tx('readwrite', s => { s.put({ ...r, kind, cut, hull }); });
+        done++;
+      } catch (err) {
+        if (err instanceof Cutout.CutoutError) failed++;
+        else throw err;
+      }
+    }
+    return { done, failed, skipped };
+  }
+
+  return { SLOTS, MAX_PER_SLOT, all, add, remove, restore, clearAll, persist, exportSet, importSet, recutAll, SetError };
 })();

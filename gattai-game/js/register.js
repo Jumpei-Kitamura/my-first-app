@@ -144,6 +144,29 @@ window.RegisterScreen = (() => {
     });
   }
 
+  // 切り抜き方を変えたあと、登録ずみの写真をまとめて作り直す
+  const recutBtn = document.getElementById('recut-all');
+  recutBtn.addEventListener('click', async () => {
+    if (busy) return;
+    if (!confirm('登録した写真を、今の切り抜き方ですべて切り抜き直します。少し時間がかかります。よろしいですか？')) return;
+    busy = true;
+    recutBtn.disabled = true;
+    try {
+      const { done, failed, skipped } = await PhotoStore.recutAll((i, n) => { recutBtn.textContent = `切り抜き直し中… ${i + 1}/${n}`; });
+      const notes = [];
+      if (failed) notes.push(`${failed}枚は切り抜けませんでした（前の切り抜きのまま）`);
+      if (skipped) notes.push(`${skipped}枚は元の写真がないのでそのまま`);
+      Toast.show(`${done}枚を切り抜き直しました。` + notes.join('。'), null, null, notes.length ? 8000 : 4000);
+    } catch (err) {
+      Toast.show('切り抜き直せませんでした（AIを読み込めませんでした）: ' + err.message);
+    } finally {
+      busy = false;
+      recutBtn.disabled = false;
+      recutBtn.textContent = 'すべて切り抜き直す';
+      render();
+    }
+  });
+
   document.getElementById('clear-all').addEventListener('click', async () => {
     if (!confirm('登録した写真（段階1〜6とラスボス）をすべて消します。元に戻せません。よろしいですか？')) return;
     await PhotoStore.clearAll();
