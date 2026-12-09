@@ -1,0 +1,635 @@
+// パズル本体（落下・物理・合体・ゲームオーバー）
+window.Game = (() => {
+  const { Engine, Bodies, Composite, Events, Body } = Matter;
+
+  // ---- 定数（論理座標。画面サイズに合わせて拡大縮小して描画する） ----
+  const W = 360, H = 600;
+  const WALL = 12;
+  const DROP_Y = 60;          // ピースを構える高さ
+  const LINE_Y = 110;         // これより上に一定時間とどまるとゲームオーバー
+  const WARN_Y = LINE_Y + 70; // ここまで積み上がったら警告を出し始める
+  const OVER_LIMIT_MS = 2000; // ラインを超えて滞留できる時間（ゲーム内時間）
+  const DROP_COOLDOWN_MS = 500;
+
+  // 段階1〜6。色相を離して、写真のときも縁取りとバッジで見分けられるようにする
+  const STAGES = [
+    { r: 18, color: '#ff4d8d' }, // ピンク
+    { r: 25, color: '#ff8a00' }, // オレンジ
+    { r: 34, color: '#22b35e' }, // みどり
+    { r: 45, color: '#1e90ff' }, // あお
+    { r: 58, color: '#8b4dff' }, // むらさき
+    { r: 74, color: '#d4a000' }, // きん
+  ];
+  const MAX_STAGE = STAGES.length;           // 6
+  const SPAWN_MAX_STAGE = 3;                 // 落とせるのは段階1〜3
+  const MERGE_POINTS = [0, 1, 3, 6, 10, 15]; // 段階nが生まれたときの点（index = 生まれた段階-1）
+  const FINAL_BONUS = 50;                    // 段階6どうしが消えたときのボーナス
+
+  // ---- ぷるぷる（見た目だけの伸び縮み。当たり判定は丸のまま） ----
+  // 強さ: 0=なし / 1=よわめ / 1.6=つよめ。ホームで切り替えて localStorage に保存する
+  const JELLY_LEVELS = { off: 0, weak: 1, strong: 1.6 };
+  let jellyMode = localStorage.getItem('gattai-jelly') || 'weak';
+  if (!(jellyMode in JELLY_LEVELS)) jellyMode = 'weak';
+  const jellyPower = () => JELLY_LEVELS[jellyMode];
+  const CRUSH_MS = 350; // ゲームオーバーでくしゃっとつぶれる時間
+
+  // ---- DOM ----
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const nextCanvas = document.getElementById('next');
+  const nextCtx = nextCanvas.getContext('2d');
+  const scoreEl = document.getElementById('score');
+  const bestEl = document.getElementById('best');
+  const gameoverEl = document.getElementById('gameover');
+  const legend = document.getElementById('legend');
+
+  // ---- 効果音（Web Audio で合成。最初のタッチで有効化） ----
+  const Sfx = (() => {
+    let ac = null;
+    function unlock() {
+      if (!ac) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) ac = new AC();
+      }
+      if (ac && ac.state === 'suspended') ac.resume();
+    }
+    function tone(freq, dur, type = 'sine', vol = 0.15, delay = 0, slide = 1) {
+      if (!ac) return;
+      const t = ac.currentTime + delay;
+      const o = ac.createOscillator(), g = ac.createGain();
+      o.type = type;
+      o.frequency.setValueAtTime(freq, t);
+      o.frequency.exponentialRampToValueAtTime(freq * slide, t + dur);
+      g.gain.setValueAtTime(vol, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      o.connect(g).connect(ac.destination);
+      o.start(t); o.stop(t + dur);
+    }
+    return {
+      unlock,
+      drop: () => tone(220, 0.08, 'triangle', 0.08, 0, 0.6),
+      merge: stage => {
+        const base = 330 * Math.pow(1.19, stage); // 段階が上がるほど高い音
+        tone(base, 0.12, 'square', 0.07);
+        tone(base * 1.5, 0.18, 'sine', 0.12, 0.05);
+      },
+      final: () => [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.25, 'square', 0.08, i * 0.09)),
+      over: () => [392, 330, 262].forEach((f, i) => tone(f, 0.3, 'triangle', 0.12, i * 0.18)),
+    };
+  })();
+
+  // ---- 画面サイズ ----
+  let scale = 1, dpr = 1;
+  function resize() {
+    const wrap = document.getElementById('stage-wrap');
+    if (!wrap.clientHeight) return; // 非表示中
+    const maxW = Math.min(wrap.clientWidth, 420);
+    const maxH = wrap.clientHeight;
+    scale = Math.min(maxW / W, maxH / H);
+    dpr = window.devicePixelRatio || 1;
+    canvas.style.width = W * scale + 'px';
+    canvas.style.height = H * scale + 'px';
+    canvas.width = Math.round(W * scale * dpr);
+    canvas.height = Math.round(H * scale * dpr);
+    nextCanvas.width = nextCanvas.height = 36 * dpr;
+    sprites = new Map(); // 解像度が変わったので作り直す
+  }
+  window.addEventListener('resize', resize);
+
+  // ---- 写真ピースの絵（丸く切り抜き＋段階色の縁を一度だけ描いてキャッシュ） ----
+  let sprites = new Map(); // img -> Map(stage -> canvas)
+  function spriteFor(img, stage) {
+    let byStage = sprites.get(img);
+    if (!byStage) sprites.set(img, (byStage = new Map()));
+    let c = byStage.get(stage);
+    if (c) return c;
+    const { r, color } = STAGES[stage - 1];
+    const px = Math.ceil(r * 2 * scale * dpr);
+    c = document.createElement('canvas');
+    c.width = c.height = px;
+    const g = c.getContext('2d');
+    const k = px / (r * 2);
+    g.scale(k, k);
+    g.beginPath();
+    g.arc(r, r, r, 0, Math.PI * 2);
+    g.save();
+    g.clip();
+    const iw = img.naturalWidth, ih = img.naturalHeight, s = Math.min(iw, ih);
+    g.drawImage(img, (iw - s) / 2, (ih - s) / 2, s, s, 0, 0, r * 2, r * 2);
+    g.restore();
+    const lw = Math.max(3, r * 0.14);
+    g.beginPath();
+    g.arc(r, r, r - lw / 2, 0, Math.PI * 2);
+    g.lineWidth = lw;
+    g.strokeStyle = color;
+    g.stroke();
+    byStage.set(stage, c);
+    return c;
+  }
+
+  // ---- 状態 ----
+  // simTime はゲーム内の時計。物理を進めた分だけ進むので、ボス画面やバックグラウンド中は止まる
+  let engine, pieces, score, aimX, current, next, lastDropAt, pendingMerges, simTime, effects, flashUntil;
+  let state = 'stopped'; // stopped / playing / boss / over
+  let session = 0;       // start/stop ごとに増やし、古い非同期処理を無効にする
+  let images = { boss: [] };
+  let hintShown = !localStorage.getItem('gattai-hint-done');
+  let best = Number(localStorage.getItem('gattai-best') || 0);
+  let bestAtStart = best;
+  bestEl.textContent = best;
+
+  const pick = list => (list && list.length ? list[Math.floor(Math.random() * list.length)] : null);
+  // 段階ごとの写真から、ピースが生まれるたびにランダムに1枚選ぶ
+  const makeSpec = stage => ({ stage, img: pick(images['stage' + stage]) });
+  const randomSpawn = () => makeSpec(1 + Math.floor(Math.random() * SPAWN_MAX_STAGE));
+
+  function buildLegend() {
+    legend.innerHTML = '';
+    STAGES.forEach((s, i) => {
+      const d = 18 + i * 3;
+      const span = document.createElement('span');
+      const img = images['stage' + (i + 1)] && images['stage' + (i + 1)][0];
+      Object.assign(span.style, {
+        width: d + 'px', height: d + 'px', background: s.color,
+        border: `2px solid ${s.color}`, fontSize: '10px',
+      });
+      if (img) {
+        span.style.backgroundImage = `url("${img.src}")`;
+        span.style.backgroundSize = 'cover';
+        span.style.backgroundPosition = 'center';
+      } else {
+        span.textContent = i + 1;
+      }
+      legend.appendChild(span);
+      if (i < MAX_STAGE - 1) legend.appendChild(document.createTextNode('→'));
+    });
+  }
+
+  function reset() {
+    engine = Engine.create();
+    engine.gravity.y = 1;
+    const opts = { isStatic: true, friction: 0.5 };
+    Composite.add(engine.world, [
+      Bodies.rectangle(W / 2, H - WALL / 2, W, WALL, opts), // 床
+      Bodies.rectangle(WALL / 2, H / 2, WALL, H * 2, opts),  // 左壁
+      Bodies.rectangle(W - WALL / 2, H / 2, WALL, H * 2, opts), // 右壁
+    ]);
+    Events.on(engine, 'collisionStart', onCollide);
+    Events.on(engine, 'collisionActive', onCollide);
+    pieces = new Set();
+    pendingMerges = [];
+    effects = [];
+    flashUntil = 0;
+    simTime = 0;
+    score = 0;
+    bestAtStart = best;
+    aimX = W / 2;
+    current = randomSpawn();
+    next = randomSpawn();
+    lastDropAt = -Infinity;
+    state = 'playing';
+    updateScore(0);
+    gameoverEl.classList.remove('show');
+  }
+
+  function createPiece(spec, x, y) {
+    const { r } = STAGES[spec.stage - 1];
+    const body = Bodies.circle(x, y, r, { restitution: 0.15, friction: 0.3, density: 0.001 });
+    body.stage = spec.stage;
+    body.img = spec.img;
+    body.bornAt = simTime;
+    body.overSince = null;
+    body.merging = false;
+    body.popAt = -Infinity;
+    body.jelly = 0;   // >0 で横に広がって縦につぶれる、<0 で縦に伸びる
+    body.jellyV = 0;
+    body.lastVel = { x: 0, y: 0 };
+    Composite.add(engine.world, body);
+    pieces.add(body);
+    return body;
+  }
+
+  function removePiece(body) {
+    Composite.remove(engine.world, body);
+    pieces.delete(body);
+  }
+
+  // ---- 合体（段階が同じなら写真が違っても合体する） ----
+  function onCollide(e) {
+    for (const pair of e.pairs) {
+      // 将来ポリゴン（複数パーツ）になっても親のピースを見る
+      const a = pair.bodyA.parent, b = pair.bodyB.parent;
+      if (!a.stage || !b.stage || a.stage !== b.stage) continue;
+      if (a.merging || b.merging) continue;
+      a.merging = b.merging = true;
+      pendingMerges.push([a, b]);
+    }
+  }
+
+  function processMerges(now) {
+    for (const [a, b] of pendingMerges) {
+      if (!pieces.has(a) || !pieces.has(b)) continue;
+      const stage = a.stage;
+      const x = (a.position.x + b.position.x) / 2;
+      const y = (a.position.y + b.position.y) / 2;
+      removePiece(a);
+      removePiece(b);
+      if (stage === MAX_STAGE) {
+        addBurst(x, y, STAGES[stage - 1].color, 40, now);
+        addText(x, y, '+' + FINAL_BONUS, now, 28);
+        updateScore(FINAL_BONUS);
+        Sfx.final();
+        startBossEvent(now);
+        break; // 残りの合体はボス戦のあとで
+      }
+      const p = createPiece(makeSpec(stage + 1), x, y);
+      p.popAt = now;
+      p.jellyV = -0.06; // 生まれた瞬間にぽよんと伸びる
+      Body.setVelocity(p, { x: 0, y: -1 });
+      const pts = MERGE_POINTS[stage];
+      updateScore(pts);
+      addBurst(x, y, STAGES[stage].color, 10 + stage * 3, now);
+      addText(x, y - STAGES[stage].r, '+' + pts, now, 14 + stage * 2);
+      Sfx.merge(stage + 1);
+    }
+    pendingMerges = pendingMerges.filter(([a, b]) => pieces.has(a) && pieces.has(b));
+    if (state === 'playing') pendingMerges = [];
+  }
+
+  // ---- 演出（実時間で動く） ----
+  function addBurst(x, y, color, n, now) {
+    for (let i = 0; i < n; i++) {
+      const ang = Math.random() * Math.PI * 2, sp = 1.5 + Math.random() * 3;
+      effects.push({ kind: 'dot', x, y, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp - 1, color, born: now, life: 500 + Math.random() * 300, size: 2 + Math.random() * 3 });
+    }
+  }
+  function addText(x, y, text, now, size) {
+    effects.push({ kind: 'text', x, y, text, born: now, life: 800, size });
+  }
+
+  function updateScore(add) {
+    score += add;
+    scoreEl.textContent = score;
+    if (score > best) {
+      best = score;
+      bestEl.textContent = best;
+      localStorage.setItem('gattai-best', best);
+    }
+  }
+
+  // ---- ボス戦（中身は呼び出し側の onBoss に任せる。Issue #5 で差し替え） ----
+  async function startBossEvent(now) {
+    state = 'boss';
+    flashUntil = now + 500;
+    const my = session;
+    await new Promise(r => setTimeout(r, 600)); // 白く光る演出を見せてから
+    if (my !== session) return;
+    const face = pick(images.boss);
+    await (api.onBoss ? api.onBoss({ face }) : Promise.resolve());
+    if (my !== session || state !== 'boss') return;
+    state = 'playing';
+  }
+
+  // 速度の急な変化（着地・ぶつかり）でぷるんとさせ、ばねで元に戻す。ゲーム内時間で進む
+  function updateJelly() {
+    const power = jellyPower();
+    for (const p of pieces) {
+      const v = p.velocity;
+      const dvx = v.x - p.lastVel.x, dvy = v.y - p.lastVel.y;
+      p.lastVel = { x: v.x, y: v.y };
+      if (!power) { p.jelly = p.jellyV = 0; continue; }
+      const soft = 1.5 - p.stage * 0.17;  // 小さい段階ほどよく揺れる（1.33〜0.48）
+      const hit = Math.abs(dvy) - 0.6 * Math.abs(dvx);
+      if (Math.abs(hit) > 0.8) p.jellyV += hit * 0.012 * soft;
+      const k = 0.09 + (MAX_STAGE - p.stage) * 0.012; // 小さいほど速く揺れる
+      p.jellyV += -k * p.jelly - 0.12 * p.jellyV;
+      p.jelly += p.jellyV;
+      p.jelly = Math.max(-0.22, Math.min(0.22, p.jelly)); // 強さは描画時に掛ける
+    }
+  }
+  // 描画用の伸び縮み倍率 [横, 縦]
+  function squash(p, now) {
+    const power = jellyPower();
+    if (!power) return [1, 1];
+    const j = p.jelly * power;
+    let sx = 1 + j, sy = 1 - j;
+    if (state === 'over' && p.crushAt !== undefined) {
+      const t = Math.min(1, (now - p.crushAt) / CRUSH_MS);
+      const e = 1 - Math.pow(1 - t, 3);
+      const wob = Math.sin(t * Math.PI * 3) * (1 - t) * 0.08;
+      sx *= 1 + (0.22 + wob) * e * Math.min(power, 1.4);
+      sy *= 1 - (0.32 + wob) * e * Math.min(power, 1.4);
+    }
+    return [Math.min(sx, 1.5), Math.max(sy, 0.55)]; // 写真の顔がわからなくなるほどはつぶさない
+  }
+
+  // ---- ゲームオーバー判定（ゲーム内時間で計る） ----
+  function checkGameOver() {
+    for (const p of pieces) {
+      if (simTime - p.bornAt < 1000) continue; // 落としたばかりのピースは対象外
+      if (p.bounds.min.y < LINE_Y) {
+        if (p.overSince === null) p.overSince = simTime;
+        if (simTime - p.overSince > OVER_LIMIT_MS) return gameOver();
+      } else {
+        p.overSince = null;
+      }
+    }
+  }
+
+  function gameOver() {
+    state = 'over';
+    const now = performance.now();
+    for (const p of pieces) p.crushAt = now + Math.random() * 120; // 全員くしゃっ（少しずらす）
+    Sfx.over();
+    document.getElementById('final-score').textContent = score;
+    document.getElementById('final-best').textContent = best;
+    document.getElementById('new-record').hidden = !(score > bestAtStart && score > 0);
+    gameoverEl.classList.add('show');
+  }
+  document.getElementById('retry').addEventListener('click', reset);
+
+  // ---- 操作 ----
+  function toLogicalX(clientX) {
+    const rect = canvas.getBoundingClientRect();
+    return (clientX - rect.left) / scale;
+  }
+  function clampAim(x) {
+    const r = STAGES[current.stage - 1].r;
+    return Math.max(WALL + r, Math.min(W - WALL - r, x));
+  }
+  canvas.addEventListener('pointerdown', (e) => {
+    if (!e.isPrimary) return;
+    Sfx.unlock();
+    canvas.setPointerCapture(e.pointerId);
+    aimX = toLogicalX(e.clientX);
+  });
+  canvas.addEventListener('pointermove', (e) => { if (e.isPrimary) aimX = toLogicalX(e.clientX); });
+  canvas.addEventListener('pointerup', (e) => {
+    if (!e.isPrimary) return;
+    aimX = toLogicalX(e.clientX);
+    drop();
+  });
+  window.addEventListener('keydown', (e) => {
+    if (state !== 'playing') return;
+    Sfx.unlock();
+    if (e.key === 'ArrowLeft') aimX = clampAim(aimX) - 12;
+    if (e.key === 'ArrowRight') aimX = clampAim(aimX) + 12;
+    if (e.key === ' ' || e.key === 'ArrowDown') drop();
+  });
+
+  function canDrop(now) {
+    return state === 'playing' && now - lastDropAt > DROP_COOLDOWN_MS;
+  }
+  function drop() {
+    const now = performance.now();
+    if (!canDrop(now)) return;
+    createPiece(current, clampAim(aimX), DROP_Y);
+    Sfx.drop();
+    current = next;
+    next = randomSpawn();
+    lastDropAt = now;
+    if (hintShown) {
+      hintShown = false;
+      localStorage.setItem('gattai-hint-done', '1');
+    }
+  }
+
+  // ---- 描画 ----
+  function drawPiece(g, spec, x, y, angle = 0, alpha = 1, zoom = 1, sx = 1, sy = 1) {
+    const { r, color } = STAGES[spec.stage - 1];
+    g.save();
+    g.globalAlpha = alpha;
+    // 下端を床に付けたまま伸び縮みさせる（つぶれても沈んで見えないように）
+    g.translate(x, y + r * zoom * (1 - sy));
+    g.scale(zoom, zoom);
+    g.save();
+    g.scale(sx, sy); // 伸び縮みは画面の縦横方向。写真は回転しても形は縦横につぶれる
+    g.rotate(angle);
+    if (spec.img) {
+      g.drawImage(spriteFor(spec.img, spec.stage), -r, -r, r * 2, r * 2);
+    } else {
+      g.beginPath();
+      g.arc(0, 0, r, 0, Math.PI * 2);
+      g.fillStyle = color;
+      g.fill();
+      g.lineWidth = 2;
+      g.strokeStyle = 'rgba(0,0,0,.15)';
+      g.stroke();
+      g.beginPath();
+      g.arc(-r * 0.35, -r * 0.35, r * 0.2, 0, Math.PI * 2);
+      g.fillStyle = 'rgba(255,255,255,.45)';
+      g.fill();
+      g.fillStyle = '#fff';
+      g.font = `800 ${Math.max(12, r * 0.8)}px system-ui, sans-serif`;
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillText(spec.stage, 0, r * 0.05);
+    }
+    g.restore();
+    // 写真のときは、回転しない段階バッジを右上に付ける（位置だけ形に合わせ、バッジ自体は変形しない）
+    if (spec.img) {
+      const br = Math.max(7, r * 0.28);
+      const bx = r * 0.72 * sx, by = -r * 0.72 * sy;
+      g.beginPath();
+      g.arc(bx, by, br, 0, Math.PI * 2);
+      g.fillStyle = color;
+      g.fill();
+      g.lineWidth = 1.5;
+      g.strokeStyle = '#fff';
+      g.stroke();
+      g.fillStyle = '#fff';
+      g.font = `800 ${br * 1.3}px system-ui, sans-serif`;
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillText(spec.stage, bx, by + br * 0.05);
+    }
+    g.restore();
+  }
+
+  function popZoom(p, now) {
+    const t = (now - p.popAt) / 220;
+    return t >= 0 && t < 1 ? 1 + 0.25 * Math.sin(t * Math.PI) : 1;
+  }
+
+  function draw(now) {
+    const k = scale * dpr;
+    ctx.setTransform(k, 0, 0, k, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    // 箱
+    ctx.fillStyle = '#f3dfc0';
+    ctx.fillRect(WALL, 0, W - WALL * 2, H - WALL);
+
+    // 積み上がり警告: 一番高いピースがラインに近づくほど上部が赤くなる
+    let highest = Infinity;
+    for (const p of pieces) if (simTime - p.bornAt >= 1000) highest = Math.min(highest, p.bounds.min.y);
+    const danger = Math.max(0, Math.min(1, (WARN_Y - highest) / (WARN_Y - LINE_Y)));
+    if (danger > 0) {
+      const grad = ctx.createLinearGradient(0, 0, 0, WARN_Y + 40);
+      grad.addColorStop(0, `rgba(230,57,70,${0.35 * danger})`);
+      grad.addColorStop(1, 'rgba(230,57,70,0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(WALL, 0, W - WALL * 2, WARN_Y + 40);
+    }
+
+    ctx.fillStyle = '#c79a63';
+    ctx.fillRect(0, 0, WALL, H);
+    ctx.fillRect(W - WALL, 0, WALL, H);
+    ctx.fillRect(0, H - WALL, W, WALL);
+
+    // デッドライン（超えているピースがあると赤く点滅）
+    const over = [...pieces].some(p => p.overSince !== null);
+    ctx.save();
+    ctx.setLineDash([8, 6]);
+    ctx.lineWidth = over ? 3 : 2;
+    ctx.strokeStyle = over && Math.floor(now / 200) % 2 ? '#e63946' : 'rgba(230,57,70,.5)';
+    ctx.beginPath();
+    ctx.moveTo(WALL, LINE_Y);
+    ctx.lineTo(W - WALL, LINE_Y);
+    ctx.stroke();
+    ctx.restore();
+
+    // 構えているピースとガイド線
+    if (state === 'playing') {
+      const x = clampAim(aimX);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(59,42,26,.18)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(x, DROP_Y);
+      ctx.lineTo(x, H - WALL);
+      ctx.stroke();
+      ctx.restore();
+      drawPiece(ctx, current, x, DROP_Y, 0, canDrop(now) ? 1 : 0.4);
+    }
+
+    // ピース（ラインを超えているものは小刻みに揺らす）
+    for (const p of pieces) {
+      const shake = p.overSince !== null ? Math.sin(now / 30) * 1.5 : 0;
+      const [sx, sy] = squash(p, now);
+      drawPiece(ctx, p, p.position.x + shake, p.position.y, p.angle, 1, popZoom(p, now), sx, sy);
+    }
+
+    // 演出
+    effects = effects.filter(f => now - f.born < f.life);
+    for (const f of effects) {
+      const t = (now - f.born) / f.life;
+      ctx.save();
+      ctx.globalAlpha = 1 - t;
+      if (f.kind === 'dot') {
+        const dt = (now - f.born) / 16;
+        ctx.fillStyle = f.color;
+        ctx.beginPath();
+        ctx.arc(f.x + f.vx * dt, f.y + f.vy * dt + 0.04 * dt * dt, f.size, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.font = `900 ${f.size}px system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = '#fff';
+        const y = f.y - 30 * t;
+        ctx.strokeText(f.text, f.x, y);
+        ctx.fillStyle = '#3b2a1a';
+        ctx.fillText(f.text, f.x, y);
+      }
+      ctx.restore();
+    }
+
+    // 段階6合体の白い光
+    if (now < flashUntil) {
+      ctx.fillStyle = `rgba(255,255,255,${(flashUntil - now) / 500})`;
+      ctx.fillRect(0, 0, W, H);
+    }
+
+    // はじめての人向けのヒント（最初の1回だけ）
+    if (hintShown && state === 'playing') {
+      ctx.save();
+      ctx.fillStyle = '#3b2a1a';
+      const bw = 250, bh = 64, bx = (W - bw) / 2, by = 250 + Math.sin(now / 300) * 4; // ふわふわ動かして目立たせる
+      ctx.beginPath();
+      ctx.roundRect ? ctx.roundRect(bx, by, bw, bh, 16) : ctx.rect(bx, by, bw, bh);
+      ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.textAlign = 'center';
+      ctx.font = '800 17px system-ui, sans-serif';
+      ctx.fillText('👆 指で左右に動かして', W / 2, by + 27);
+      ctx.fillText('はなすと落ちるよ', W / 2, by + 50);
+      ctx.restore();
+    }
+
+    // ネクスト（ヘッダーの小さいキャンバスに描く）
+    nextCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    nextCtx.clearRect(0, 0, 36, 36);
+    nextCtx.translate(18, 18);
+    const nk = 16 / STAGES[next.stage - 1].r;
+    nextCtx.scale(nk, nk);
+    drawPiece(nextCtx, next, 0, 0);
+  }
+
+  // ---- ループ（固定ステップで物理を進める） ----
+  const STEP = 1000 / 60;
+  let lastFrame = performance.now(), acc = 0, rafId = null;
+  function loop(now) {
+    if (state === 'playing') {
+      acc += Math.min(now - lastFrame, 100);
+      while (acc >= STEP) {
+        Engine.update(engine, STEP);
+        simTime += STEP;
+        updateJelly();
+        processMerges(now);
+        acc -= STEP;
+        if (state !== 'playing') { acc = 0; break; }
+      }
+      if (state === 'playing') checkGameOver();
+    } else {
+      acc = 0;
+    }
+    lastFrame = now;
+    draw(now);
+    rafId = requestAnimationFrame(loop);
+  }
+
+  function start(imgs) {
+    session++;
+    images = imgs;
+    sprites = new Map();
+    buildLegend();
+    resize();
+    reset();
+    lastFrame = performance.now();
+    if (rafId === null) rafId = requestAnimationFrame(loop);
+  }
+
+  function stop() {
+    session++;
+    state = 'stopped';
+    if (rafId !== null) cancelAnimationFrame(rafId);
+    rafId = null;
+    sprites = new Map();
+    gameoverEl.classList.remove('show');
+  }
+
+  const api = {
+    start,
+    stop,
+    onBoss: null, // ({face}) => Promise。解決したらパズルに戻る
+    get jelly() { return jellyMode; },
+    set jelly(m) {
+      if (!(m in JELLY_LEVELS)) return;
+      jellyMode = m;
+      localStorage.setItem('gattai-jelly', m);
+    },
+    hasProgress: () => state !== 'stopped' && state !== 'over' && pieces && pieces.size > 0,
+  };
+
+  // テスト用フック
+  window.__gattai = {
+    get state() { return state; },
+    get score() { return score; },
+    get simTime() { return simTime; },
+    get pieces() { return [...pieces].map(p => ({ stage: p.stage, x: p.position.x, y: p.position.y, photo: !!p.img, jelly: p.jelly })); },
+    spawn: (stage, x, y) => createPiece(makeSpec(stage), x, y),
+    gameOver: () => state === 'playing' && gameOver(),
+  };
+
+  return api;
+})();

@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>がったいゲーム</title>
+<style>
+  :root {
+    --bg: #fff6e8;
+    --ink: #3b2a1a;
+    --box: #f3dfc0;
+    --wall: #c79a63;
+    --accent: #e8583a;
+    --muted: #6b5643;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "Hiragino Maru Gothic ProN", "Rounded Mplus 1c", "M PLUS Rounded 1c", system-ui, sans-serif;
+    overscroll-behavior: none;
+    -webkit-user-select: none; user-select: none;
+    -webkit-touch-callout: none;
+  }
+  .screen {
+    display: none; height: 100%; height: 100dvh;
+    padding: env(safe-area-inset-top) max(8px, env(safe-area-inset-right)) env(safe-area-inset-bottom) max(8px, env(safe-area-inset-left));
+  }
+  .screen.active { display: flex; flex-direction: column; align-items: center; }
+
+  button, label { font: inherit; cursor: pointer; touch-action: manipulation; }
+  button:disabled { opacity: .5; cursor: default; }
+  button.primary {
+    font-size: 18px; font-weight: 800;
+    background: var(--accent); color: #fff; border: 0; border-radius: 999px;
+    padding: 12px 28px;
+  }
+  button.secondary {
+    font-size: 16px; font-weight: 700;
+    background: #fff; color: var(--ink); border: 2px solid var(--wall); border-radius: 999px;
+    padding: 10px 24px;
+  }
+  button.icon {
+    background: none; border: 0; font-size: 24px; color: var(--ink);
+    min-width: 44px; min-height: 44px; padding: 0;
+  }
+
+  /* ホーム */
+  #home { justify-content: center; gap: 16px; text-align: center; }
+  #home h1 { font-size: 36px; margin: 0 0 4px; letter-spacing: .06em; }
+  #home .sub { margin: 0 0 20px; color: var(--muted); font-size: 15px; }
+  #home .note { font-size: 13px; color: var(--muted); max-width: 310px; line-height: 1.6; margin: 12px 0 0; }
+  #home .menu { display: flex; flex-direction: column; gap: 12px; width: 240px; }
+  #home .jelly { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--muted); }
+  #home .seg { display: flex; border: 2px solid var(--wall); border-radius: 999px; overflow: hidden; }
+  #home .seg button {
+    border: 0; background: transparent; color: var(--ink); font: inherit; font-weight: 700;
+    padding: 8px 14px; min-height: 40px; cursor: pointer;
+  }
+  #home .seg button[aria-pressed="true"] { background: var(--wall); color: #fff; }
+
+  /* 登録 */
+  #register { align-items: stretch; max-width: 480px; margin: 0 auto; }
+  .bar { display: flex; align-items: center; gap: 6px; padding: 8px 0; width: 100%; max-width: 420px; }
+  .bar h2 { font-size: 18px; margin: 0; flex: 1; }
+  #register .help { font-size: 13px; color: var(--muted); margin: 0 4px 8px; line-height: 1.6; }
+  #register-list { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; padding-bottom: 12px; }
+  .slot { background: #fff; border-radius: 14px; padding: 10px 12px; margin-bottom: 10px; }
+  .slot.boss { background: #3b2a1a; color: #fff; }
+  .slot-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+  .size-dot { flex: 0 0 auto; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 20px; }
+  .slot-title { flex: 1; display: flex; flex-direction: column; line-height: 1.3; }
+  .slot-title small { font-size: 12px; color: var(--muted); }
+  .slot.boss .slot-title small, .slot.boss .count { color: #e9d8c4; }
+  .slot-head .count { font-size: 13px; color: var(--muted); }
+  .strip { display: flex; gap: 10px; overflow-x: auto; padding: 6px 4px 2px 0; }
+  .thumb, .add {
+    flex: 0 0 64px; width: 64px; height: 64px; border-radius: 50%; position: relative;
+  }
+  .thumb { border: 3px solid #fff; }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; display: block; }
+  .thumb .del {
+    position: absolute; top: -6px; right: -6px; width: 26px; height: 26px; border-radius: 50%;
+    border: 2px solid #fff; background: #c62f3c; color: #fff; font-size: 15px; line-height: 20px; padding: 0;
+  }
+  .thumb .del::after { content: ''; position: absolute; inset: -9px; } /* 押せる範囲を44px相当に広げる */
+  .add {
+    border: 2px dashed var(--wall); display: flex; align-items: center; justify-content: center;
+    font-size: 26px; color: var(--wall); cursor: pointer;
+  }
+  .add.loading { opacity: .4; pointer-events: none; }
+  .register-foot { display: flex; justify-content: center; padding: 8px 0 12px; }
+  #clear-all { color: #e63946; border-color: #e63946; }
+
+  /* プレイ */
+  #play header {
+    width: 100%; max-width: 420px;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 6px 0 4px;
+  }
+  #play h1 { font-size: 18px; margin: 0; flex: 1; }
+  .stat { text-align: right; line-height: 1.1; }
+  .stat .label { font-size: 11px; color: var(--muted); }
+  .stat .value { font-size: 24px; font-weight: 800; font-variant-numeric: tabular-nums; }
+  .stat.best .value { font-size: 16px; }
+  #stage-wrap { flex: 1; width: 100%; display: flex; align-items: flex-start; justify-content: center; min-height: 0; }
+  canvas { touch-action: none; display: block; }
+  #next { width: 36px; height: 36px; }
+  #legend {
+    display: flex; gap: 6px; align-items: center; justify-content: center;
+    padding: 6px 0 10px; font-size: 11px; color: var(--muted);
+  }
+  #legend span { display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; color: #fff; font-weight: 800; box-sizing: border-box; }
+
+  .overlay {
+    position: fixed; inset: 0; display: none;
+    align-items: center; justify-content: center;
+    background: rgba(59, 42, 26, .55);
+    z-index: 10;
+  }
+  .overlay.show { display: flex; }
+  .panel {
+    background: #fff; border-radius: 20px; padding: 24px 28px; text-align: center;
+    box-shadow: 0 10px 30px rgba(0,0,0,.25); min-width: 240px;
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
+  }
+  .panel h2 { margin: 0; font-size: 26px; }
+  .panel p { margin: 0 0 6px; }
+  #boss-face { width: 96px; height: 96px; border-radius: 50%; object-fit: cover; border: 4px solid #3b2a1a; }
+  #new-record { color: var(--accent); font-weight: 900; font-size: 18px; }
+  .panel small { color: var(--muted); }
+
+  #toast {
+    position: fixed; left: 50%; bottom: calc(16px + env(safe-area-inset-bottom));
+    transform: translate(-50%, 20px); opacity: 0; pointer-events: none;
+    transition: transform .2s, opacity .2s;
+    background: #3b2a1a; color: #fff; border-radius: 14px; padding: 10px 14px;
+    display: flex; align-items: center; gap: 12px; font-size: 14px; max-width: calc(100% - 24px);
+    z-index: 20; box-shadow: 0 6px 20px rgba(0,0,0,.25);
+  }
+  #toast.show { transform: translate(-50%, 0); opacity: 1; pointer-events: auto; }
+  #toast button { background: none; border: 0; color: #ffb199; font-weight: 800; min-height: 44px; padding: 0 6px; white-space: nowrap; }
+</style>
+</head>
+<body>
+
+<!-- ホーム -->
+<div class="screen active" id="home">
+  <h1>がったいゲーム</h1>
+  <p class="sub">同じ段階の写真をくっつけて進化させよう</p>
+  <div class="menu">
+    <button class="primary" id="go-play">あそぶ</button>
+    <button class="secondary" id="go-register">写真を登録する</button>
+  </div>
+  <div class="jelly" role="group" aria-label="ぷるぷる">
+    <span>ぷるぷる</span>
+    <div class="seg" id="jelly-seg">
+      <button data-jelly="off">なし</button>
+      <button data-jelly="weak">よわめ</button>
+      <button data-jelly="strong">つよめ</button>
+    </div>
+  </div>
+  <p class="note">写真はこの端末の中だけに保存され、インターネットには送られません。</p>
+  <p class="note">※ Safariでは、しばらく（7日ほど）開かないと写真が消えることがあります。共有ボタンから「ホーム画面に追加」して遊ぶと消えにくくなります。</p>
+</div>
+
+<!-- 写真の登録 -->
+<div class="screen" id="register">
+  <div class="bar">
+    <button class="icon" data-go="home" aria-label="もどる">←</button>
+    <h2>写真の登録</h2>
+  </div>
+  <p class="help">段階1がいちばん小さく、同じ段階どうしがくっつくと次の段階に進化します（例: 段階1＝赤ちゃん → 段階6＝おじいちゃん）。各段階に写真を10枚まで登録でき、出てくるたびにランダムで選ばれます。写真がない段階は色の丸で遊べます。</p>
+  <div id="register-list"></div>
+  <div class="register-foot">
+    <button class="secondary" id="clear-all">写真をすべて消す</button>
+  </div>
+</div>
+
+<!-- プレイ -->
+<div class="screen" id="play">
+  <header>
+    <button class="icon" data-go="home" aria-label="ホームへ">←</button>
+    <h1>がったいゲーム</h1>
+    <div style="display:flex; gap:14px; align-items:flex-end">
+      <div class="stat"><div class="label">NEXT</div><canvas id="next"></canvas></div>
+      <div class="stat best"><div class="label">ベスト</div><div class="value" id="best">0</div></div>
+      <div class="stat"><div class="label">スコア</div><div class="value" id="score">0</div></div>
+    </div>
+  </header>
+  <div id="stage-wrap"><canvas id="game"></canvas></div>
+  <div id="legend"></div>
+</div>
+
+<div class="overlay" id="gameover">
+  <div class="panel">
+    <h2>ゲームオーバー</h2>
+    <div id="new-record" hidden>🎉 新記録！</div>
+    <p>スコア <b id="final-score">0</b><br><small>ベスト <span id="final-best">0</span></small></p>
+    <button class="primary" id="retry">もういちど</button>
+    <button class="secondary" data-go="home">ホームへ</button>
+  </div>
+</div>
+
+<div class="overlay" id="boss">
+  <div class="panel">
+    <h2>ラスボス登場！</h2>
+    <img id="boss-face" alt="" hidden>
+    <p>段階6どうしが合体した！<br><small>ボスとのたたかいは、もうすぐ登場…！</small></p>
+    <button class="primary" id="boss-back">パズルにもどる</button>
+  </div>
+</div>
+
+<div id="toast" role="status" aria-live="polite"><span class="msg"></span><button hidden></button></div>
+
+<script src="vendor/matter.min.js"></script>
+<script src="js/photos.js"></script>
+<script src="js/register.js"></script>
+<script src="js/game.js"></script>
+<script>
+(() => {
+  let photoUrls = [];
+  let nav = 0; // 画面遷移ごとに増やす。読み込み待ちの間に別の画面へ移ったら、古い処理は捨てる
+  const playBtn = document.getElementById('go-play');
+
+  // ブラウザに写真を勝手に消さないよう頼んでおく
+  PhotoStore.persist();
+
+  function showScreen(id) {
+    document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s.id === id));
+  }
+
+  // 登録済みの写真を画像として読み込む
+  async function loadImages() {
+    const urls = [];
+    const bySlot = await PhotoStore.all();
+    const images = {};
+    for (const [slot, rows] of Object.entries(bySlot)) {
+      images[slot] = (await Promise.all(rows.map(async (r) => {
+        const url = URL.createObjectURL(r.blob);
+        urls.push(url);
+        const img = new Image();
+        img.src = url;
+        try { await img.decode(); return img; } catch (_) { return null; }
+      }))).filter(Boolean);
+    }
+    return { images, urls };
+  }
+
+  function freePhotoUrls() {
+    photoUrls.forEach(u => URL.revokeObjectURL(u));
+    photoUrls = [];
+  }
+
+  async function goPlay() {
+    const my = ++nav;
+    playBtn.disabled = true;
+    playBtn.textContent = 'よみこみ中…';
+    try {
+      const { images, urls } = await loadImages();
+      if (my !== nav) { urls.forEach(u => URL.revokeObjectURL(u)); return; }
+      freePhotoUrls();
+      photoUrls = urls;
+      RegisterScreen.hide();
+      showScreen('play');
+      Game.start(images);
+    } catch (err) {
+      if (my === nav) Toast.show('写真を読み込めませんでした: ' + err.message);
+    } finally {
+      playBtn.disabled = false;
+      playBtn.textContent = 'あそぶ';
+    }
+  }
+
+  function goHome() {
+    nav++;
+    Game.stop();
+    freePhotoUrls();
+    RegisterScreen.hide();
+    document.getElementById('boss').classList.remove('show');
+    showScreen('home');
+  }
+
+  function goRegister() {
+    nav++;
+    showScreen('register');
+    RegisterScreen.show();
+  }
+
+  // ボス戦（Issue #5 で本物に差し替え）。ボタンを押したらパズルに戻る
+  Game.onBoss = ({ face }) => new Promise((resolve) => {
+    const panel = document.getElementById('boss');
+    const faceEl = document.getElementById('boss-face');
+    faceEl.hidden = !face;
+    if (face) faceEl.src = face.src;
+    panel.classList.add('show');
+    document.getElementById('boss-back').onclick = () => {
+      panel.classList.remove('show');
+      resolve();
+    };
+  });
+
+  // ぷるぷる設定
+  const jellyBtns = document.querySelectorAll('#jelly-seg button');
+  const showJelly = () => jellyBtns.forEach(b => b.setAttribute('aria-pressed', b.dataset.jelly === Game.jelly));
+  jellyBtns.forEach(b => b.addEventListener('click', () => { Game.jelly = b.dataset.jelly; showJelly(); }));
+  showJelly();
+
+  playBtn.addEventListener('click', goPlay);
+  document.getElementById('go-register').addEventListener('click', goRegister);
+  document.querySelectorAll('[data-go="home"]').forEach(b => b.addEventListener('click', () => {
+    // プレイ中のゲームを誤って捨てないよう確認する
+    if (document.getElementById('play').classList.contains('active') && Game.hasProgress()
+        && !confirm('ゲームをやめてホームにもどりますか？（今のスコアは消えます）')) return;
+    goHome();
+  }));
+})();
+</script>
+</body>
+</html>
