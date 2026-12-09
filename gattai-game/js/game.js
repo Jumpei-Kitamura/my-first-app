@@ -28,6 +28,7 @@ window.Game = (() => {
   const MAX_STAGE = STAGES.length;           // 6
   // 落とすブロックの出やすさ（%）。小さいほど出やすく、段階5・6は落ちてこない（合体でだけできる）
   const SPAWN_WEIGHTS = [45, 32, 18, 5, 0, 0];
+  const MORPH_MS = 700; // 合体の変身にかける時間（ゲーム内時間）
   const MERGE_POINTS = [0, 1, 3, 6, 10, 15]; // 段階nが生まれたときの点（index = 生まれた段階-1）
   const FINAL_BONUS = 50;                    // 段階6どうしが消えたときのボーナス
 
@@ -94,6 +95,7 @@ window.Game = (() => {
       unlock,
       drop: () => tone(220, 0.08, 'triangle', 0.08, 0, 0.6),
       fling: () => tone(520, 0.14, 'sine', 0.1, 0, 0.45), // はじいて飛ばしたとき（ひゅん）
+      morph: () => tone(300, 0.6, 'sine', 0.07, 0, 2.2),  // 変身が始まる（ふわーん）
       ojamaWarn: () => [0, 0.16].forEach(d => tone(180, 0.12, 'square', 0.06, d)),   // ブッブー（お邪魔が来る）
       ojamaGrow: () => tone(140, 0.2, 'sawtooth', 0.07, 0, 0.7),                      // お邪魔どうしがくっついた
       ojamaPop: () => { tone(600, 0.1, 'triangle', 0.1, 0, 1.8); tone(900, 0.12, 'sine', 0.08, 0.06, 1.5); }, // お邪魔が消えた
@@ -348,6 +350,7 @@ window.Game = (() => {
       if (!a.stage || !b.stage || a.stage !== b.stage || a.ojama !== b.ojama) continue;
       if (a.ojama && a.stage === MAX_STAGE) continue; // お邪魔はいちばん大きくなったらそれ以上くっつかない
       if (a.merging || b.merging) continue;
+      if (a.morph || b.morph) continue; // 変身中は続けて合体しない
       a.merging = b.merging = true;
       pendingMerges.push([a, b]);
     }
@@ -365,10 +368,8 @@ window.Game = (() => {
         // お邪魔どうし: 1つ大きくなるだけ（得点なし）
         shockJelly(x, y, STAGES[stage].r * 3.5);
         const p = createPiece(makeOjamaSpec(stage + 1), x, y);
-        p.popAt = now;
+        startMorph(p, a, b, { color: OJAMA_COLOR, n: 8 + stage * 2, sfx: () => Sfx.ojamaGrow() });
         Body.setVelocity(p, { x: 0, y: -1 });
-        addBurst(x, y, OJAMA_COLOR, 8 + stage * 2, now);
-        Sfx.ojamaGrow();
         continue;
       }
       popOjamaNear(x, y, STAGES[Math.min(stage, MAX_STAGE - 1)].r, now, a, b);
@@ -382,14 +383,50 @@ window.Game = (() => {
       }
       shockJelly(x, y, STAGES[stage].r * 3.5);
       const p = createPiece(makeSpec(stage + 1), x, y);
-      p.popAt = now;
-      SoftBody.kick(p, (ux, uy, w) => [ux * w * 2.2 * jellyPower(), uy * w * 2.2 * jellyPower()]); // 生まれた瞬間にぽよんとふくらむ
+      startMorph(p, a, b, { color: STAGES[stage].color, n: 10 + stage * 3, sfx: () => Sfx.merge(stage + 1) });
       Body.setVelocity(p, { x: 0, y: -1 });
       const pts = MERGE_POINTS[stage];
       updateScore(pts);
-      addBurst(x, y, STAGES[stage].color, 10 + stage * 3, now);
       addText(x, y - STAGES[stage].r, '+' + pts, now, 14 + stage * 2);
-      Sfx.merge(stage + 1);
+      Sfx.morph();
+    }
+  }
+
+  // ---- 合体の変身 ----
+  // くっついた2つ（a, b）は合体する位置へゆっくり吸い寄せられながら透けて縮み、
+  // 新しいブロック p は小さい大きさから当たり判定ごとゆっくりふくらむ。終わったらぽよんとはじける
+  const easeInOut = t => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
+  function startMorph(p, a, b, done) {
+    const f0 = STAGES[a.stage - 1].r / STAGES[p.stage - 1].r; // 元の大きさから始める
+    Body.scale(p, f0, f0);
+    const ghost = q => ({ spec: { stage: q.stage, img: q.img, ojama: q.ojama }, x: q.position.x, y: q.position.y, angle: q.angle });
+    p.morph = { t0: simTime, f0, f: f0, from: [ghost(a), ghost(b)], done };
+  }
+  function updateMorphs() {
+    for (const p of pieces) {
+      const m = p.morph;
+      if (!m) continue;
+      const t = Math.min(1, (simTime - m.t0) / MORPH_MS);
+      const f = m.f0 + (1 - m.f0) * easeInOut(t);
+      Body.scale(p, f / m.f, f / m.f);
+      m.f = f;
+      m.t = t;
+      if (t >= 1) {
+        p.morph = null;
+        p.popAt = performance.now();
+        SoftBody.kick(p, (ux, uy, w) => [ux * w * 2.2 * jellyPower(), uy * w * 2.2 * jellyPower()]); // 変身完了でぽよん
+        addBurst(p.position.x, p.position.y, m.done.color, m.done.n, performance.now());
+        m.done.sfx();
+      }
+    }
+  }
+  function morphAlpha(p) { return p.morph ? Math.min(1, 0.2 + (p.morph.t || 0) * 1.1) : 1; }
+  // 変身中の、元の2つの姿（新しいブロックへ吸い寄せられて消えていく）
+  function drawMorphGhosts(p) {
+    const m = p.morph, t = m.t || 0, e = easeInOut(t);
+    for (const g of m.from) {
+      const x = g.x + (p.position.x - g.x) * e, y = g.y + (p.position.y - g.y) * e;
+      drawPiece(ctx, g.spec, x, y, g.angle, (1 - t) * 0.95, 1 - 0.35 * e, 1, 1, false);
     }
     pendingMerges = pendingMerges.filter(([a, b]) => pieces.has(a) && pieces.has(b));
     if (state === 'playing') pendingMerges = [];
@@ -464,9 +501,15 @@ window.Game = (() => {
     await new Promise(r => setTimeout(r, 600)); // 白く光る演出を見せてから
     if (my !== session) return;
     const face = pick(images.boss);
-    await (api.onBoss ? api.onBoss({ face }) : Promise.resolve());
+    const res = await (api.onBoss ? api.onBoss({ face, images }) : Promise.resolve());
     if (my !== session || state !== 'boss') return;
     state = 'playing';
+    // ボスに与えたダメージ分のボーナス
+    if (res && res.bonus > 0) {
+      updateScore(res.bonus);
+      addText(W / 2, H / 2, 'ボーナス +' + res.bonus, performance.now(), 26);
+      Sfx.final();
+    }
   }
 
   // 触れている所を記録する（ぷるぷるのへこみ用）。めり込みが深いほど強くへこむ
@@ -701,7 +744,7 @@ window.Game = (() => {
     g.restore();
     if (spec.img && easy() && !spec.ojama) {
       const b = [spec.stage, x, y + r * zoom * (1 - sy), zoom, sx, sy];
-      if (badges) badges.push(b); else drawBadge(g, ...b);
+      if (badges) badges.push(b); else if (badges !== false) drawBadge(g, ...b); // false: 数字を出さない
     }
   }
 
@@ -809,15 +852,20 @@ window.Game = (() => {
     for (const p of pieces) {
       const shake = p.overSince !== null ? Math.sin(now / 30) * 1.5 : 0;
       const [sx, sy] = crush(p, now);
-      const zoom = popZoom(p, now);
+      const zoom = p.morph ? p.morph.f : popZoom(p, now);
+      const alpha = morphAlpha(p);
+      const bd = p.morph ? false : badges; // 変身中は数字を出さない
       if (p.mesh.active && jellyPower()) {
         // 揺れている間だけ網目でゆがめて描く（止まっているときは軽い普通の描き方）
         const x = p.position.x + shake, y = p.position.y, r = STAGES[p.stage - 1].r;
+        ctx.globalAlpha = alpha;
         SoftBody.draw(ctx, p, p.img ? spriteFor(p.img, p.stage, p.ojama) : plainSprite(p.stage, p.ojama), x, y, zoom, sx, sy, y + r * zoom, scale * dpr);
-        if (p.img && easy() && !p.ojama) badges.push([p.stage, x, y + r * zoom * (1 - sy), zoom, sx, sy]);
+        ctx.globalAlpha = 1;
+        if (bd && p.img && easy() && !p.ojama) bd.push([p.stage, x, y + r * zoom * (1 - sy), zoom, sx, sy]);
       } else {
-        drawPiece(ctx, p, p.position.x + shake, p.position.y, p.angle, 1, zoom, sx, sy, badges);
+        drawPiece(ctx, p, p.position.x + shake, p.position.y, p.angle, alpha, zoom, sx, sy, bd);
       }
+      if (p.morph) drawMorphGhosts(p);
     }
     for (const b of badges) drawBadge(ctx, ...b);
 
@@ -904,6 +952,7 @@ window.Game = (() => {
         for (const p of pieces) if (p.touch) p.touch.clear();
         Engine.update(engine, STEP);
         simTime += STEP;
+        updateMorphs();
         updateJelly();
         updateHeldJelly(clampAim(aimX));
         processMerges(now);

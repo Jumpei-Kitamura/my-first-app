@@ -142,7 +142,28 @@
   }
   .panel h2 { margin: 0; font-size: 26px; }
   .panel p { margin: 0 0 6px; }
-  #boss-face { width: 110px; height: 110px; object-fit: contain; filter: drop-shadow(0 0 2px #3b2a1a) drop-shadow(0 0 2px #3b2a1a); }
+
+  /* ラスボス戦 */
+  #battle {
+    position: fixed; inset: 0; z-index: 30; background: #1a1328;
+    display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+    padding: env(safe-area-inset-top) 0 calc(10px + env(safe-area-inset-bottom));
+    touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+  }
+  #battle canvas { display: block; margin: auto 0; } /* 上下のあいだの真ん中に置く */
+  .battle-pad { width: 100%; max-width: 520px; display: flex; justify-content: space-between; gap: 12px; padding: 8px 14px 0; box-sizing: border-box; }
+  .battle-pad div { display: flex; gap: 10px; }
+  .battle-pad button {
+    min-width: 72px; height: 72px; border-radius: 50%; border: 3px solid rgba(255,255,255,.5);
+    background: rgba(255,255,255,.12); color: #fff; font-size: 22px; font-weight: 900;
+    touch-action: none; -webkit-tap-highlight-color: transparent;
+  }
+  .battle-pad .pad-atk button { font-size: 16px; }
+  #bt-punch { background: rgba(124,199,255,.35); }
+  #bt-kick { background: rgba(255,157,176,.35); }
+  .battle-pad button:active { transform: scale(.94); background: rgba(255,255,255,.3); }
+  .battle-result { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.45); }
+  .battle-result p { font-weight: 800; }
   #new-record { color: var(--accent); font-weight: 900; font-size: 18px; }
   .panel small { color: var(--muted); }
 
@@ -232,12 +253,25 @@
   </div>
 </div>
 
-<div class="overlay" id="boss">
-  <div class="panel">
-    <h2>ラスボス登場！</h2>
-    <img id="boss-face" alt="" hidden>
-    <p>段階6どうしが合体した！<br><small>ボスとのたたかいは、もうすぐ登場…！</small></p>
-    <button class="primary" id="boss-back">パズルにもどる</button>
+<!-- ラスボス戦 -->
+<div id="battle" hidden>
+  <canvas id="battle-canvas"></canvas>
+  <div class="battle-pad">
+    <div class="pad-move">
+      <button id="bt-left" aria-label="左へ">◀</button>
+      <button id="bt-right" aria-label="右へ">▶</button>
+    </div>
+    <div class="pad-atk">
+      <button id="bt-punch">パンチ</button>
+      <button id="bt-kick">キック</button>
+    </div>
+  </div>
+  <div class="battle-result" id="battle-result" hidden>
+    <div class="panel">
+      <h2 id="battle-msg">やっぱり勝てなかった…</h2>
+      <p id="battle-bonus"></p>
+      <button class="primary" id="battle-back">パズルにもどる</button>
+    </div>
   </div>
 </div>
 
@@ -249,6 +283,7 @@
 <script src="js/register.js"></script>
 <script src="js/softbody.js"></script>
 <script src="js/game.js"></script>
+<script src="js/boss.js"></script>
 <script>
 (() => {
   let photoUrls = [];
@@ -377,7 +412,7 @@
     Game.stop();
     freePhotoUrls();
     RegisterScreen.hide();
-    document.getElementById('boss').classList.remove('show');
+    BossBattle.stop();
     showScreen('home');
     showPhotoStatus();
   }
@@ -388,18 +423,8 @@
     RegisterScreen.show();
   }
 
-  // ボス戦（Issue #5 で本物に差し替え）。ボタンを押したらパズルに戻る
-  Game.onBoss = ({ face }) => new Promise((resolve) => {
-    const panel = document.getElementById('boss');
-    const faceEl = document.getElementById('boss-face');
-    faceEl.hidden = !face;
-    if (face) faceEl.src = face.src;
-    panel.classList.add('show');
-    document.getElementById('boss-back').onclick = () => {
-      panel.classList.remove('show');
-      resolve();
-    };
-  });
+  // ラスボス戦。負けたら（必ず負ける）ボーナス点を持ってパズルに戻る
+  Game.onBoss = ({ face, images }) => BossBattle.start({ face, images });
 
   // モード（イージー＝数字と色分けあり / ノーマル＝顔だけで見分ける）
   const modeBtns = document.querySelectorAll('#mode-seg button');
