@@ -1,7 +1,7 @@
 // 写真の登録画面
 window.RegisterScreen = (() => {
   const { SLOTS, MAX_PER_SLOT } = PhotoStore;
-  const STAGE_R = [18, 25, 35, 50, 71, 100];
+  const STAGE_R = [20, 28, 39, 56, 80, 112];
   const STAGE_COLOR = ['#ff4d8d', '#ff8a00', '#22b35e', '#1e90ff', '#8b4dff', '#d4a000'];
   const listEl = document.getElementById('register-list');
   let urls = [];

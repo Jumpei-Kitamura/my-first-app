@@ -18,12 +18,12 @@ window.Game = (() => {
 
   // 段階1〜6。大きさは1段階ごとに約1.4倍（段階6は段階1の約6倍）。色相を離して、写真のときも縁取りとバッジで見分けられるようにする
   const STAGES = [
-    { r: 18, color: '#ff4d8d' }, // ピンク
-    { r: 25, color: '#ff8a00' }, // オレンジ
-    { r: 35, color: '#22b35e' }, // みどり
-    { r: 50, color: '#1e90ff' }, // あお
-    { r: 71, color: '#8b4dff' }, // むらさき
-    { r: 100, color: '#d4a000' }, // きん
+    { r: 20, color: '#ff4d8d' }, // ピンク
+    { r: 28, color: '#ff8a00' }, // オレンジ
+    { r: 39, color: '#22b35e' }, // みどり
+    { r: 56, color: '#1e90ff' }, // あお
+    { r: 80, color: '#8b4dff' }, // むらさき
+    { r: 112, color: '#d4a000' }, // きん
   ];
   const MAX_STAGE = STAGES.length;           // 6
   const SPAWN_MAX_STAGE = 3;                 // 落とせるのは段階1〜3
@@ -50,7 +50,7 @@ window.Game = (() => {
   // そばで普通のブロックが合体するとはじけて消える。お邪魔どうし（同じレベル）がくっつくと1つ大きくなる。
   // 大きさは段階と同じ（レベル n = 段階 n の大きさ）。得点にはならない
   const OJAMA_COLOR = '#5b5b66';
-  const OJAMA_START_LEVEL = 2;
+  const OJAMA_START_LEVEL = 4;   // 段階4の大きさで降ってくる
   const OJAMA_FIRST_MS = 25000;          // ゲーム開始から最初に降るまで（ゲーム内時間）
   const OJAMA_GAP_MS = [15000, 30000];   // その後の間隔（この範囲でランダム）
   const OJAMA_WARN_MS = 1000;

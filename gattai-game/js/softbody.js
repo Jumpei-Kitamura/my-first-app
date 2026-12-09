@@ -44,14 +44,14 @@ window.SoftBody = (() => {
       return;
     }
     const { o, v, R } = m;
-    const soft = 1.5 - body.stage * 0.17;              // 小さい段階ほどよく揺れる
+    const soft = 1.3 - body.stage * 0.1;               // 小さい段階ほどよく揺れる（大きくても十分揺れる）
     const K = 0.1 + (6 - body.stage) * 0.012;          // 小さい段階ほど速く揺れる
-    const D = 0.09 / Math.sqrt(power);                 // 強いほど長く揺れる
-    const G = 0.95 * power * soft;                     // 慣性で遅れる量
+    const D = 0.065 / Math.sqrt(power);                 // 強いほど長く揺れる
+    const G = 1.4 * power * soft;                     // 慣性で遅れる量
     const amag = Math.hypot(ax, ay);
     const hit = amag > 0.25 / power;
     const ahx = hit ? ax / amag : 0, ahy = hit ? ay / amag : 0;
-    const press = K * R * 0.035 * power * soft;        // 触れている所のへこみ（つりあいで約 3.5%×強さ×柔らかさ）
+    const press = K * R * 0.06 * power * soft;         // 触れている所のへこみ（つりあいで約 6%×強さ×柔らかさ）
     const ca = Math.cos(body.angle), sa = Math.sin(body.angle);
 
     for (let j = 0; j < RINGS.length; j++) {
@@ -85,7 +85,7 @@ window.SoftBody = (() => {
     }
     let size = 0;
     for (let j = 0; j < RINGS.length; j++) {
-      const lim = 0.36 * R * RINGS[j];
+      const lim = 0.45 * R * RINGS[j];
       for (let s = 0; s < S; s++) {
         const i = idx(j, s) * 2;
         o[i] += v[i]; o[i + 1] += v[i + 1];
@@ -163,7 +163,7 @@ window.SoftBody = (() => {
     let same = c && c.sp === sp && c.px === px && Math.abs(c.angle - body.angle) < 0.004;
     if (same) for (let i = 0; i < m.o.length && same; i++) same = Math.abs(m.o[i] - c.o[i]) < 0.6;
     if (!same) {
-      const E = m.R * 1.4;
+      const E = m.R * 1.5;
       const size = Math.ceil(E * 2 * px);
       if (!c || c.canvas.width !== size) c = m.cache = { canvas: Object.assign(document.createElement('canvas'), { width: size, height: size }) };
       const cg = c.canvas.getContext('2d');
