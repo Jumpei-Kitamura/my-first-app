@@ -180,7 +180,17 @@ window.BossBattle = (() => {
     const res = { bonus };
     const r = resolveFn;
     stop();
+    resetZoom();
     if (r) r(res);
+  }
+  // 万一拡大されたままなら、表示の設定を書き直して等倍に戻す
+  function resetZoom() {
+    const vv = window.visualViewport;
+    if (!vv || vv.scale <= 1.01) return;
+    const meta = document.querySelector('meta[name=viewport]');
+    const c = meta.content;
+    meta.content = c.replace(/initial-scale=[^,]*/, 'initial-scale=1.0');
+    requestAnimationFrame(() => { meta.content = c; });
   }
   backBtn.addEventListener('click', () => { if (s && s.phase === 'result') finish(); });
 
@@ -211,6 +221,14 @@ window.BossBattle = (() => {
   bindTap('bt-kick', 'kick');
   // 長押しでメニューや拡大が出ないように
   root.addEventListener('contextmenu', e => e.preventDefault());
+  // iPhone の Safari は拡大禁止の設定を無視して、連打を「ダブルタップで拡大」と受け取る。
+  // ボス戦の画面では指を離したときの既定の動き（拡大・クリック合成）を止める（もどるボタンだけは通す）
+  root.addEventListener('touchend', (e) => {
+    if (e.target.closest && e.target.closest('button') === backBtn) return;
+    e.preventDefault();
+  }, { passive: false });
+  root.addEventListener('dblclick', e => e.preventDefault());
+  document.addEventListener('gesturestart', e => e.preventDefault()); // 2本指で広げる拡大も止める
   window.addEventListener('keydown', (e) => {
     if (!s) return;
     unlock();
