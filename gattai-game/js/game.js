@@ -29,6 +29,7 @@ window.Game = (() => {
   // 落とすブロックの出やすさ（%）。小さいほど出やすく、段階5・6は落ちてこない（合体でだけできる）
   const SPAWN_WEIGHTS = [45, 32, 18, 5, 0, 0];
   const MORPH_MS_PER_STAGE = 1000; // 合体の変身にかける時間＝くっついたブロックの段階×これ（段階1どうし→1秒 … 段階5どうし→5秒、ゲーム内時間）
+  const MORPH_GROW_MS = 300;       // 合体の最初に、できあがる大きさまで当たり判定を広げて場所を確保する時間
   const MERGE_POINTS = [0, 1, 3, 6, 10, 15]; // 段階nが生まれたときの点（index = 生まれた段階-1）
   const FINAL_BONUS = 50;                    // 段階6どうしが消えたときのボーナス
 
@@ -62,6 +63,8 @@ window.Game = (() => {
   // ---- DOM ----
   const canvas = document.getElementById('game');
   const ctx = canvas.getContext('2d');
+  const layer = document.createElement('canvas'); // 境目でぼかして重ねるための下書き（画面と同じ画素数）
+  const lctx = layer.getContext('2d');
   const nextCanvas = document.getElementById('next');
   const nextCtx = nextCanvas.getContext('2d');
   const scoreEl = document.getElementById('score');
@@ -122,6 +125,8 @@ window.Game = (() => {
     canvas.style.height = H * scale + 'px';
     canvas.width = Math.round(W * scale * dpr);
     canvas.height = Math.round(H * scale * dpr);
+    layer.width = canvas.width;
+    layer.height = canvas.height;
     nextCanvas.width = nextCanvas.height = 36 * dpr;
     sprites = new Map();
     plainSprites = new Map(); // 解像度が変わったので作り直す
@@ -352,14 +357,18 @@ window.Game = (() => {
       if (a.merging || b.merging) continue;
       if (a.morph || b.morph) continue; // 変身中は続けて合体しない
       a.merging = b.merging = true;
-      pendingMerges.push([a, b]);
+      // ふれた点（星を出す場所）。取れなければ2つの真ん中
+      const sp = pair.collision && pair.collision.supports && pair.collision.supports[0];
+      const cp = sp ? { x: sp.x, y: sp.y } : { x: (a.position.x + b.position.x) / 2, y: (a.position.y + b.position.y) / 2 };
+      pendingMerges.push([a, b, cp]);
     }
   }
 
   function processMerges(now) {
-    for (const [a, b] of pendingMerges) {
+    for (const [a, b, cp] of pendingMerges) {
       if (!pieces.has(a) || !pieces.has(b)) continue;
       const stage = a.stage;
+      if (stage < MAX_STAGE || a.ojama) addSpark(cp.x, cp.y, mergeGlow(stage + 1, a.ojama), now);
       const x = (a.position.x + b.position.x) / 2;
       const y = (a.position.y + b.position.y) / 2;
       removePiece(a);
@@ -390,26 +399,39 @@ window.Game = (() => {
       addText(x, y - STAGES[stage].r, '+' + pts, now, 14 + stage * 2);
       Sfx.morph();
     }
+    pendingMerges = pendingMerges.filter(([a, b]) => pieces.has(a) && pieces.has(b));
+    if (state === 'playing') pendingMerges = [];
   }
 
   // ---- 合体の変身 ----
-  // くっついた2つ（a, b）は合体する位置へゆっくり吸い寄せられながら透けて縮み、
-  // 新しいブロック p は小さい大きさから当たり判定ごとゆっくりふくらむ。終わったらぽよんとはじける
+  // 1) ふれた瞬間: 2つが次の段階の色でピカッと光り、ふれた点に星が出る
+  // 2) 最初の MORPH_GROW_MS: 2つは真ん中へ吸い寄せられて消え、新しいブロックの当たり判定が
+  //    できあがる大きさまで広がって周りを押しのける（場所を確保する）
+  // 3) あとは光る輪郭の中で、ぼかした境目が下から上へ動き、前の写真が次の写真に塗り替わる
   const easeInOut = t => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
+  const easeOut = t => 1 - (1 - t) * (1 - t);
+  // 合体の光の色: easy は次の段階の色、normal は段階が分からないよう白、お邪魔は明るい灰色
+  const mergeGlow = (stage, ojama) => (ojama ? '#c9c9d6' : easy() ? STAGES[stage - 1].color : '#ffffff');
   function startMorph(p, a, b, done) {
     const f0 = STAGES[a.stage - 1].r / STAGES[p.stage - 1].r; // 元の大きさから始める
     Body.scale(p, f0, f0);
     const ghost = q => ({ spec: { stage: q.stage, img: q.img, ojama: q.ojama }, x: q.position.x, y: q.position.y, angle: q.angle });
-    p.morph = { t0: simTime, dur: a.stage * MORPH_MS_PER_STAGE, f0, f: f0, from: [ghost(a), ghost(b)], done };
+    p.morph = {
+      t0: simTime, dur: a.stage * MORPH_MS_PER_STAGE, f0, f: f0, g: 0, t: 0,
+      from: [ghost(a), ghost(b)], old: ghost(a).spec, glow: mergeGlow(p.stage, p.ojama), done,
+    };
   }
   function updateMorphs() {
     for (const p of pieces) {
       const m = p.morph;
       if (!m) continue;
-      const t = Math.min(1, (simTime - m.t0) / m.dur);
-      const f = m.f0 + (1 - m.f0) * easeInOut(t);
-      Body.scale(p, f / m.f, f / m.f);
+      const el = simTime - m.t0;
+      const t = Math.min(1, el / m.dur);
+      const g = Math.min(1, el / MORPH_GROW_MS);
+      const f = m.f0 + (1 - m.f0) * easeOut(g);
+      if (f !== m.f) Body.scale(p, f / m.f, f / m.f);
       m.f = f;
+      m.g = g;
       m.t = t;
       if (t >= 1) {
         p.morph = null;
@@ -420,16 +442,87 @@ window.Game = (() => {
       }
     }
   }
-  function morphAlpha(p) { return p.morph ? Math.min(1, 0.2 + (p.morph.t || 0) * 1.1) : 1; }
-  // 変身中の、元の2つの姿（新しいブロックへ吸い寄せられて消えていく）
-  function drawMorphGhosts(p) {
-    const m = p.morph, t = m.t || 0, e = easeInOut(t);
-    for (const g of m.from) {
-      const x = g.x + (p.position.x - g.x) * e, y = g.y + (p.position.y - g.y) * e;
-      drawPiece(ctx, g.spec, x, y, g.angle, (1 - t) * 0.95, 1 - 0.35 * e, 1, 1, false);
+
+  // 変身中のブロックを描く
+  function drawMorphing(p, now) {
+    const m = p.morph, k = scale * dpr;
+    const cx = p.position.x, cy = p.position.y;
+    const R = STAGES[p.stage - 1].r * m.f * 1.2; // ふちどり・揺れまで入る半径
+    // 元の2つ: ふれた瞬間に光り、場所を確保するあいだに真ん中へ吸い寄せられて消える
+    if (m.g < 1) {
+      const e = easeOut(m.g);
+      ctx.save();
+      ctx.shadowColor = m.glow;
+      ctx.shadowBlur = 22 * k * (1 - m.g);
+      for (const g of m.from) {
+        const x = g.x + (cx - g.x) * e, y = g.y + (cy - g.y) * e;
+        drawPiece(ctx, g.spec, x, y, g.angle, 1 - m.g, 1 - 0.2 * e, 1, 1, false);
+      }
+      ctx.restore();
     }
-    pendingMerges = pendingMerges.filter(([a, b]) => pieces.has(a) && pieces.has(b));
-    if (state === 'playing') pendingMerges = [];
+    // 境目の高さ（論理座標）。場所の確保が終わってから下→上へ動く
+    const gf = Math.min(0.9, MORPH_GROW_MS / m.dur);
+    const u = easeInOut(Math.max(0, (m.t - gf) / (1 - gf)));
+    const soft = R * 0.5;
+    const yb = cy + R + soft / 2 - (2 * R + soft) * u;
+    // 下書きを使う範囲（画素）
+    const bx = Math.max(0, Math.floor((cx - R * 1.3) * k)), by = Math.max(0, Math.floor((cy - R * 1.3) * k));
+    const bw = Math.min(layer.width - bx, Math.ceil(R * 2.6 * k)), bh = Math.min(layer.height - by, Math.ceil(R * 2.6 * k));
+    if (bw > 0 && bh > 0) {
+      const masked = (paint, below) => {
+        lctx.setTransform(1, 0, 0, 1, 0, 0);
+        lctx.globalCompositeOperation = 'source-over';
+        lctx.globalAlpha = 1;
+        lctx.clearRect(bx, by, bw, bh);
+        lctx.setTransform(k, 0, 0, k, 0, 0);
+        paint(lctx);
+        // below=true: 境目より下だけ残す（次の写真） / false: 上だけ残す（前の写真）
+        const gr = lctx.createLinearGradient(0, yb - soft / 2, 0, yb + soft / 2);
+        gr.addColorStop(0, below ? 'rgba(0,0,0,0)' : 'rgba(0,0,0,1)');
+        gr.addColorStop(1, below ? 'rgba(0,0,0,1)' : 'rgba(0,0,0,0)');
+        lctx.globalAlpha = 1;
+        lctx.globalCompositeOperation = 'destination-in';
+        lctx.fillStyle = gr;
+        lctx.fillRect(bx / k, by / k, bw / k, bh / k);
+        lctx.globalCompositeOperation = 'source-over';
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.drawImage(layer, bx, by, bw, bh, bx, by, bw, bh);
+        ctx.restore();
+      };
+      // 次の写真（境目より下）
+      if (u > 0) masked(g => drawBody(g, p, now, 1, false), true);
+      // 前の写真（境目より上）。新しい大きさに合わせて広げ、場所を確保するあいだにあらわれる
+      if (u < 1) {
+        const zoom = (STAGES[p.stage - 1].r / STAGES[m.old.stage - 1].r) * m.f;
+        masked(g => drawPiece(g, m.old, cx, cy, p.angle, Math.min(1, m.g * 1.2), zoom, 1, 1, false), false);
+      }
+    }
+    // がったい中の輪郭（当たり判定の形）。光りながら脈打つ
+    const vs = p.vertices;
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(vs[0].x, vs[0].y);
+    for (let i = 1; i < vs.length; i++) ctx.lineTo(vs[i].x, vs[i].y);
+    ctx.closePath();
+    ctx.lineJoin = 'round';
+    ctx.globalAlpha = 0.75 + 0.25 * Math.sin(now / 110);
+    ctx.shadowColor = m.glow;
+    ctx.shadowBlur = 14 * k;
+    ctx.strokeStyle = m.glow;
+    ctx.lineWidth = 3.5;
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+    ctx.globalAlpha = 0.9;
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // ふれた点に出る星（広がる輪＋きらっ）
+  function addSpark(x, y, color, now) {
+    effects.push({ kind: 'spark', x, y, color, born: now, life: 450, size: 1 });
   }
 
   // 合体したブロック（a, b）にふれていた、または合体した場所のすぐそばにいるお邪魔をはじけさせる
@@ -794,6 +887,23 @@ window.Game = (() => {
     return t >= 0 && t < 1 ? 1 + 0.25 * Math.sin(t * Math.PI) : 1;
   }
 
+  // 1つのピースを描く（g: 描く先。badges は drawPiece と同じ）
+  function drawBody(g, p, now, alpha, badges) {
+    const shake = p.overSince !== null ? Math.sin(now / 30) * 1.5 : 0;
+    const [sx, sy] = crush(p, now);
+    const zoom = p.morph ? p.morph.f : popZoom(p, now);
+    if (p.mesh.active && jellyPower()) {
+      // 揺れている間だけ網目でゆがめて描く（止まっているときは軽い普通の描き方）
+      const x = p.position.x + shake, y = p.position.y, r = STAGES[p.stage - 1].r;
+      g.globalAlpha = alpha;
+      SoftBody.draw(g, p, p.img ? spriteFor(p.img, p.stage, p.ojama) : plainSprite(p.stage, p.ojama), x, y, zoom, sx, sy, y + r * zoom, scale * dpr);
+      g.globalAlpha = 1;
+      if (badges && p.img && easy() && !p.ojama) badges.push([p.stage, x, y + r * zoom * (1 - sy), zoom, sx, sy]);
+    } else {
+      drawPiece(g, p, p.position.x + shake, p.position.y, p.angle, alpha, zoom, sx, sy, badges);
+    }
+  }
+
   function draw(now) {
     const k = scale * dpr;
     ctx.setTransform(k, 0, 0, k, 0, 0);
@@ -850,22 +960,8 @@ window.Game = (() => {
     // ピース（ラインを超えているものは小刻みに揺らす）
     const badges = []; // 段階の数字は、重なったピースに隠れないよう最後にまとめて描く
     for (const p of pieces) {
-      const shake = p.overSince !== null ? Math.sin(now / 30) * 1.5 : 0;
-      const [sx, sy] = crush(p, now);
-      const zoom = p.morph ? p.morph.f : popZoom(p, now);
-      const alpha = morphAlpha(p);
-      const bd = p.morph ? false : badges; // 変身中は数字を出さない
-      if (p.mesh.active && jellyPower()) {
-        // 揺れている間だけ網目でゆがめて描く（止まっているときは軽い普通の描き方）
-        const x = p.position.x + shake, y = p.position.y, r = STAGES[p.stage - 1].r;
-        ctx.globalAlpha = alpha;
-        SoftBody.draw(ctx, p, p.img ? spriteFor(p.img, p.stage, p.ojama) : plainSprite(p.stage, p.ojama), x, y, zoom, sx, sy, y + r * zoom, scale * dpr);
-        ctx.globalAlpha = 1;
-        if (bd && p.img && easy() && !p.ojama) bd.push([p.stage, x, y + r * zoom * (1 - sy), zoom, sx, sy]);
-      } else {
-        drawPiece(ctx, p, p.position.x + shake, p.position.y, p.angle, alpha, zoom, sx, sy, bd);
-      }
-      if (p.morph) drawMorphGhosts(p);
+      if (p.morph) drawMorphing(p, now); // 変身中は数字を出さない
+      else drawBody(ctx, p, now, 1, badges);
     }
     for (const b of badges) drawBadge(ctx, ...b);
 
@@ -890,7 +986,27 @@ window.Game = (() => {
       const t = (now - f.born) / f.life;
       ctx.save();
       ctx.globalAlpha = 1 - t;
-      if (f.kind === 'dot') {
+      if (f.kind === 'spark') {
+        // 広がる輪と、きらっと光る星
+        ctx.strokeStyle = f.color;
+        ctx.lineWidth = 3 * (1 - t) + 1;
+        ctx.beginPath();
+        ctx.arc(f.x, f.y, 6 + 26 * t, 0, Math.PI * 2);
+        ctx.stroke();
+        const sz = 14 * (1 - t * 0.6);
+        ctx.translate(f.x, f.y);
+        ctx.rotate(t * 1.2);
+        ctx.fillStyle = '#fff';
+        ctx.shadowColor = f.color;
+        ctx.shadowBlur = 10 * scale * dpr;
+        ctx.beginPath();
+        for (let i = 0; i < 8; i++) {
+          const an = (i / 8) * Math.PI * 2, d = i % 2 ? sz * 0.25 : sz;
+          ctx.lineTo(Math.cos(an) * d, Math.sin(an) * d);
+        }
+        ctx.closePath();
+        ctx.fill();
+      } else if (f.kind === 'dot') {
         const dt = (now - f.born) / 16;
         ctx.fillStyle = f.color;
         ctx.beginPath();
