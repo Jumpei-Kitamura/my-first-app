@@ -368,7 +368,7 @@ window.Game = (() => {
     for (const [a, b, cp] of pendingMerges) {
       if (!pieces.has(a) || !pieces.has(b)) continue;
       const stage = a.stage;
-      if (stage < MAX_STAGE || a.ojama) addSpark(cp.x, cp.y, mergeGlow(stage + 1, a.ojama), now);
+      if (stage < MAX_STAGE || a.ojama) addSpark(cp.x, cp.y, mergeGlow(stage + 1, a.ojama), now, STAGES[stage].r);
       const x = (a.position.x + b.position.x) / 2;
       const y = (a.position.y + b.position.y) / 2;
       removePiece(a);
@@ -437,7 +437,10 @@ window.Game = (() => {
         p.morph = null;
         p.popAt = performance.now();
         SoftBody.kick(p, (ux, uy, w) => [ux * w * 2.2 * jellyPower(), uy * w * 2.2 * jellyPower()]); // 変身完了でぽよん
-        addBurst(p.position.x, p.position.y, m.done.color, m.done.n, performance.now());
+        const tn = performance.now();
+        p.flashAt = tn; // 完成の瞬間、白くピカッ
+        addBurst(p.position.x, p.position.y, m.done.color, Math.round(m.done.n * 1.6), tn);
+        addPop(p.position.x, p.position.y, m.glow, tn, STAGES[p.stage - 1].r);
         m.done.sfx();
       }
     }
@@ -448,81 +451,104 @@ window.Game = (() => {
     const m = p.morph, k = scale * dpr;
     const cx = p.position.x, cy = p.position.y;
     const R = STAGES[p.stage - 1].r * m.f * 1.2; // ふちどり・揺れまで入る半径
-    // 元の2つ: ふれた瞬間に光り、場所を確保するあいだに真ん中へ吸い寄せられて消える
+    // 元の2つ: ふれた瞬間に強く光り、場所を確保するあいだに真ん中へ吸い寄せられて消える
     if (m.g < 1) {
       const e = easeOut(m.g);
       ctx.save();
       ctx.shadowColor = m.glow;
-      ctx.shadowBlur = 22 * k * (1 - m.g);
+      ctx.shadowBlur = 40 * k * (1 - m.g * 0.6);
       for (const g of m.from) {
         const x = g.x + (cx - g.x) * e, y = g.y + (cy - g.y) * e;
         drawPiece(ctx, g.spec, x, y, g.angle, 1 - m.g, 1 - 0.2 * e, 1, 1, false);
       }
       ctx.restore();
+      // 形にそって白く光らせる（ピカッ）
+      for (const g of m.from) {
+        const x = g.x + (cx - g.x) * e, y = g.y + (cy - g.y) * e;
+        const gr = STAGES[g.spec.stage - 1].r * 1.3;
+        tint(layerBox(x, y, gr), lg => drawPiece(lg, g.spec, x, y, g.angle, 1, 1 - 0.2 * e, 1, 1, false), '#fff', (1 - m.g) * 0.85);
+      }
     }
     // 境目の高さ（論理座標）。場所の確保が終わってから下→上へ動く
     const gf = Math.min(0.9, MORPH_GROW_MS / m.dur);
     const u = easeInOut(Math.max(0, (m.t - gf) / (1 - gf)));
     const soft = R * 0.5;
     const yb = cy + R + soft / 2 - (2 * R + soft) * u;
-    // 下書きを使う範囲（画素）
-    const bx = Math.max(0, Math.floor((cx - R * 1.3) * k)), by = Math.max(0, Math.floor((cy - R * 1.3) * k));
-    const bw = Math.min(layer.width - bx, Math.ceil(R * 2.6 * k)), bh = Math.min(layer.height - by, Math.ceil(R * 2.6 * k));
-    if (bw > 0 && bh > 0) {
-      const masked = (paint, below) => {
-        lctx.setTransform(1, 0, 0, 1, 0, 0);
-        lctx.globalCompositeOperation = 'source-over';
-        lctx.globalAlpha = 1;
-        lctx.clearRect(bx, by, bw, bh);
-        lctx.setTransform(k, 0, 0, k, 0, 0);
-        paint(lctx);
-        // below=true: 境目より下だけ残す（次の写真） / false: 上だけ残す（前の写真）
-        const gr = lctx.createLinearGradient(0, yb - soft / 2, 0, yb + soft / 2);
-        gr.addColorStop(0, below ? 'rgba(0,0,0,0)' : 'rgba(0,0,0,1)');
-        gr.addColorStop(1, below ? 'rgba(0,0,0,1)' : 'rgba(0,0,0,0)');
-        lctx.globalAlpha = 1;
-        lctx.globalCompositeOperation = 'destination-in';
-        lctx.fillStyle = gr;
-        lctx.fillRect(bx / k, by / k, bw / k, bh / k);
-        lctx.globalCompositeOperation = 'source-over';
-        ctx.save();
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        ctx.drawImage(layer, bx, by, bw, bh, bx, by, bw, bh);
-        ctx.restore();
+    const box = layerBox(cx, cy, R * 1.3);
+    if (!box) return;
+    // 境目より下だけ残す（次の写真） / 上だけ残す（前の写真）
+    const cut = below => (lg) => {
+      const gr = lg.createLinearGradient(0, yb - soft / 2, 0, yb + soft / 2);
+      gr.addColorStop(0, below ? 'rgba(0,0,0,0)' : 'rgba(0,0,0,1)');
+      gr.addColorStop(1, below ? 'rgba(0,0,0,1)' : 'rgba(0,0,0,0)');
+      return gr;
+    };
+    const paintNew = lg => drawBody(lg, p, now, 1, false);
+    if (u > 0) withLayer(box, paintNew, 'destination-in', cut(true));
+    // 前の写真。新しい大きさに合わせて広げ、場所を確保するあいだにあらわれる
+    const oldZoom = (STAGES[p.stage - 1].r / STAGES[m.old.stage - 1].r) * m.f;
+    const paintOld = lg => drawPiece(lg, m.old, cx, cy, p.angle, 1, oldZoom, 1, 1, false);
+    if (u < 1) withLayer(box, lg => { lg.globalAlpha = Math.min(1, m.g * 1.2); paintOld(lg); lg.globalAlpha = 1; }, 'destination-in', cut(false));
+    // 境目を光の帯にする（形の中だけ。光が下から上へ走る）
+    if (m.g >= 1 && u < 1) {
+      const band = lg => {
+        const gr = lg.createLinearGradient(0, yb - soft, 0, yb + soft);
+        gr.addColorStop(0, 'rgba(255,255,255,0)');
+        gr.addColorStop(0.5, m.glow);
+        gr.addColorStop(1, 'rgba(255,255,255,0)');
+        return gr;
       };
-      // 次の写真（境目より下）
-      if (u > 0) masked(g => drawBody(g, p, now, 1, false), true);
-      // 前の写真（境目より上）。新しい大きさに合わせて広げ、場所を確保するあいだにあらわれる
-      if (u < 1) {
-        const zoom = (STAGES[p.stage - 1].r / STAGES[m.old.stage - 1].r) * m.f;
-        masked(g => drawPiece(g, m.old, cx, cy, p.angle, Math.min(1, m.g * 1.2), zoom, 1, 1, false), false);
-      }
+      withLayer(box, u > 0.5 ? paintNew : paintOld, 'source-in', band, 'lighter', 0.85);
     }
-    // がったい中の輪郭（当たり判定の形）。光りながら脈打つ
-    const vs = p.vertices;
-    ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(vs[0].x, vs[0].y);
-    for (let i = 1; i < vs.length; i++) ctx.lineTo(vs[i].x, vs[i].y);
-    ctx.closePath();
-    ctx.lineJoin = 'round';
-    ctx.globalAlpha = 0.75 + 0.25 * Math.sin(now / 110);
-    ctx.shadowColor = m.glow;
-    ctx.shadowBlur = 14 * k;
-    ctx.strokeStyle = m.glow;
-    ctx.lineWidth = 3.5;
-    ctx.stroke();
-    ctx.shadowBlur = 0;
-    ctx.globalAlpha = 0.9;
-    ctx.strokeStyle = '#fff';
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-    ctx.restore();
   }
 
-  // ふれた点に出る星（広がる輪＋きらっ）
-  function addSpark(x, y, color, now) {
-    effects.push({ kind: 'spark', x, y, color, born: now, life: 450, size: 1 });
+  // ---- 下書き（layer）を使って、形にそって光らせたり、境目でぼかしたりする ----
+  // 中心 (x, y)、半径 r のまわりの範囲（画素）。画面の外なら null
+  function layerBox(x, y, r) {
+    const k = scale * dpr;
+    const bx = Math.max(0, Math.floor((x - r) * k)), by = Math.max(0, Math.floor((y - r) * k));
+    const bw = Math.min(layer.width - bx, Math.ceil(r * 2 * k)), bh = Math.min(layer.height - by, Math.ceil(r * 2 * k));
+    return bw > 0 && bh > 0 ? { bx, by, bw, bh } : null;
+  }
+  // paint で描いたものに、op（destination-in / source-in）で fill を重ねてから、画面へ mode で写す
+  function withLayer(box, paint, op, fill, mode = 'source-over', alpha = 1) {
+    if (!box) return;
+    const k = scale * dpr, { bx, by, bw, bh } = box;
+    lctx.setTransform(1, 0, 0, 1, 0, 0);
+    lctx.globalCompositeOperation = 'source-over';
+    lctx.globalAlpha = 1;
+    lctx.shadowBlur = 0;
+    lctx.clearRect(bx, by, bw, bh);
+    lctx.setTransform(k, 0, 0, k, 0, 0);
+    paint(lctx);
+    lctx.globalAlpha = 1;
+    lctx.globalCompositeOperation = op;
+    lctx.fillStyle = typeof fill === 'function' ? fill(lctx) : fill;
+    lctx.fillRect(bx / k, by / k, bw / k, bh / k);
+    lctx.globalCompositeOperation = 'source-over';
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = mode;
+    ctx.globalAlpha = alpha;
+    ctx.drawImage(layer, bx, by, bw, bh, bx, by, bw, bh);
+    ctx.restore();
+  }
+  // 形にそって color で光らせる
+  function tint(box, paint, color, alpha) {
+    if (alpha > 0.01) withLayer(box, paint, 'source-in', color, 'lighter', alpha);
+  }
+
+  // ---- 合体の光の演出 ----
+  // ふれた点: 星＋広がる輪＋まわりがパッと明るくなる。r: できあがるブロックの半径
+  function addSpark(x, y, color, now, r = 30) {
+    effects.push({ kind: 'spark', x, y, color, born: now, life: 500, size: r });
+    effects.push({ kind: 'flash', x, y, color, born: now, life: 380, size: r * 1.4 });
+  }
+  // 変身完了: 衝撃の輪と、大きな光
+  function addPop(x, y, color, now, r) {
+    effects.push({ kind: 'flash', x, y, color, born: now, life: 520, size: r * 2.2 });
+    effects.push({ kind: 'ring', x, y, color, born: now, life: 480, size: r });
+    effects.push({ kind: 'ring', x, y, color: '#fff', born: now + 90, life: 420, size: r * 0.8 });
   }
 
   // 合体したブロック（a, b）にふれていた、または合体した場所のすぐそばにいるお邪魔をはじけさせる
@@ -961,7 +987,13 @@ window.Game = (() => {
     const badges = []; // 段階の数字は、重なったピースに隠れないよう最後にまとめて描く
     for (const p of pieces) {
       if (p.morph) drawMorphing(p, now); // 変身中は数字を出さない
-      else drawBody(ctx, p, now, 1, badges);
+      else {
+        drawBody(ctx, p, now, 1, badges);
+        const ft = (now - (p.flashAt || -Infinity)) / 380;
+        if (ft >= 0 && ft < 1) {
+          tint(layerBox(p.position.x, p.position.y, STAGES[p.stage - 1].r * 1.5), lg => drawBody(lg, p, now, 1, false), '#fff', (1 - ft) * 0.9);
+        }
+      }
     }
     for (const b of badges) drawBadge(ctx, ...b);
 
@@ -984,16 +1016,40 @@ window.Game = (() => {
     effects = effects.filter(f => now - f.born < f.life);
     for (const f of effects) {
       const t = (now - f.born) / f.life;
+      if (t < 0) continue; // 少し遅れて出る演出
       ctx.save();
       ctx.globalAlpha = 1 - t;
-      if (f.kind === 'spark') {
-        // 広がる輪と、きらっと光る星
-        ctx.strokeStyle = f.color;
-        ctx.lineWidth = 3 * (1 - t) + 1;
+      if (f.kind === 'flash') {
+        // まわりがパッと明るくなる光（重ねるほど明るくなる描き方）
+        const rr = f.size * (0.5 + 0.7 * easeOut(t));
+        const gr = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, rr);
+        gr.addColorStop(0, 'rgba(255,255,255,0.95)');
+        gr.addColorStop(0.35, f.color);
+        gr.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalAlpha = (1 - t) * 0.8;
+        ctx.fillStyle = gr;
         ctx.beginPath();
-        ctx.arc(f.x, f.y, 6 + 26 * t, 0, Math.PI * 2);
+        ctx.arc(f.x, f.y, rr, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (f.kind === 'ring') {
+        // 衝撃の輪
+        ctx.strokeStyle = f.color;
+        ctx.shadowColor = f.color;
+        ctx.shadowBlur = 12 * scale * dpr;
+        ctx.lineWidth = 7 * (1 - t) + 1;
+        ctx.beginPath();
+        ctx.arc(f.x, f.y, f.size * (1 + 0.9 * easeOut(t)), 0, Math.PI * 2);
         ctx.stroke();
-        const sz = 14 * (1 - t * 0.6);
+      } else if (f.kind === 'spark') {
+        // 広がる輪と、きらっと光る星（大きいブロックほど大きく）
+        const z = Math.max(1, f.size / 30);
+        ctx.strokeStyle = f.color;
+        ctx.lineWidth = (4 * (1 - t) + 1) * z;
+        ctx.beginPath();
+        ctx.arc(f.x, f.y, (8 + 34 * easeOut(t)) * z, 0, Math.PI * 2);
+        ctx.stroke();
+        const sz = 22 * z * (1 - t * 0.6);
         ctx.translate(f.x, f.y);
         ctx.rotate(t * 1.2);
         ctx.fillStyle = '#fff';
