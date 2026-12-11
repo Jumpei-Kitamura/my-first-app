@@ -368,7 +368,9 @@ window.Game = (() => {
     for (const [a, b, cp] of pendingMerges) {
       if (!pieces.has(a) || !pieces.has(b)) continue;
       const stage = a.stage;
-      if (stage < MAX_STAGE || a.ojama) addSpark(cp.x, cp.y, mergeGlow(stage + 1, a.ojama), now, STAGES[stage].r);
+      const white = takeWhite(now);
+      if (a.ojama) addRing(cp.x, cp.y, OJAMA_COLOR, now, STAGES[stage - 1].r * 0.6); // お邪魔が大きくなるのは困ること: 控えめに
+      else if (stage < MAX_STAGE) addSpark(cp.x, cp.y, mergeGlow(stage + 1, false), now, STAGES[stage].r, white);
       const x = (a.position.x + b.position.x) / 2;
       const y = (a.position.y + b.position.y) / 2;
       removePiece(a);
@@ -377,13 +379,13 @@ window.Game = (() => {
         // お邪魔どうし: 1つ大きくなるだけ（得点なし）
         shockJelly(x, y, STAGES[stage].r * 3.5);
         const p = createPiece(makeOjamaSpec(stage + 1), x, y);
-        startMorph(p, a, b, { color: OJAMA_COLOR, n: 8 + stage * 2, sfx: () => Sfx.ojamaGrow() });
+        startMorph(p, a, b, { color: OJAMA_COLOR, n: 8 + stage * 2, sfx: () => Sfx.ojamaGrow() }, false);
         Body.setVelocity(p, { x: 0, y: -1 });
         continue;
       }
       popOjamaNear(x, y, STAGES[Math.min(stage, MAX_STAGE - 1)].r, now, a, b);
       if (stage === MAX_STAGE) {
-        addBurst(x, y, STAGES[stage - 1].color, 40, now);
+        addBurst(x, y, mergeGlow(stage, false), 40, now);
         addText(x, y, '+' + FINAL_BONUS, now, 28);
         updateScore(FINAL_BONUS);
         Sfx.final();
@@ -392,7 +394,7 @@ window.Game = (() => {
       }
       shockJelly(x, y, STAGES[stage].r * 3.5);
       const p = createPiece(makeSpec(stage + 1), x, y);
-      startMorph(p, a, b, { color: STAGES[stage].color, n: 10 + stage * 3, sfx: () => Sfx.merge(stage + 1) });
+      startMorph(p, a, b, { color: mergeGlow(stage + 1, false), n: 10 + stage * 3, sfx: () => Sfx.merge(stage + 1) }, white);
       Body.setVelocity(p, { x: 0, y: -1 });
       const pts = MERGE_POINTS[stage];
       updateScore(pts);
@@ -411,14 +413,25 @@ window.Game = (() => {
   const easeInOut = t => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
   const easeOut = t => 1 - (1 - t) * (1 - t);
   // 合体の光の色: easy は次の段階の色、normal は段階が分からないよう白、お邪魔は明るい灰色
+  // 強い白い光は画面全体で WHITE_GAP_MS に1回まで（毎秒3回以下。光の点滅に弱い子への配慮）。
+  // 端末で「視差効果を減らす」が有効なら、白い光と大きな光は出さない
+  const WHITE_GAP_MS = 333;
+  const calm = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let lastWhiteAt = -Infinity;
+  function takeWhite(now) {
+    if (calm || now - lastWhiteAt < WHITE_GAP_MS) return false;
+    lastWhiteAt = now;
+    return true;
+  }
   const mergeGlow = (stage, ojama) => (ojama ? '#c9c9d6' : easy() ? STAGES[stage - 1].color : '#ffffff');
-  function startMorph(p, a, b, done) {
+  // white: ふれた瞬間に元の2つを白くピカッとさせてよいか（回数制限）
+  function startMorph(p, a, b, done, white) {
     const f0 = STAGES[a.stage - 1].r / STAGES[p.stage - 1].r; // 元の大きさから始める
     Body.scale(p, f0, f0);
     const ghost = q => ({ spec: { stage: q.stage, img: q.img, ojama: q.ojama }, x: q.position.x, y: q.position.y, angle: q.angle });
     p.morph = {
       t0: simTime, dur: a.stage * MORPH_MS_PER_STAGE, f0, f: f0, g: 0, t: 0,
-      from: [ghost(a), ghost(b)], old: ghost(a).spec, glow: mergeGlow(p.stage, p.ojama), done,
+      from: [ghost(a), ghost(b)], old: ghost(a).spec, glow: mergeGlow(p.stage, p.ojama), done, white,
     };
   }
   function updateMorphs() {
@@ -437,44 +450,58 @@ window.Game = (() => {
         p.morph = null;
         p.popAt = performance.now();
         SoftBody.kick(p, (ux, uy, w) => [ux * w * 2.2 * jellyPower(), uy * w * 2.2 * jellyPower()]); // 変身完了でぽよん
-        const tn = performance.now();
-        p.flashAt = tn; // 完成の瞬間、白くピカッ
-        addBurst(p.position.x, p.position.y, m.done.color, Math.round(m.done.n * 1.6), tn);
-        addPop(p.position.x, p.position.y, m.glow, tn, STAGES[p.stage - 1].r);
+        finishMorphFx(p, m);
         m.done.sfx();
       }
     }
+  }
+
+  // 完成の瞬間: 白くピカッ（回数制限あり）、後ろに大きな光、衝撃の輪、粒
+  function finishMorphFx(p, m) {
+    const tn = performance.now();
+    const { x, y } = p.position, r = STAGES[p.stage - 1].r;
+    if (p.ojama) { addBurst(x, y, m.done.color, m.done.n, tn); return; } // お邪魔は控えめ
+    if (takeWhite(tn)) p.flashAt = tn;
+    addBurst(x, y, m.done.color, Math.round(m.done.n * 1.6), tn);
+    addPop(x, y, m.glow, tn, r);
+  }
+  // 変身を途中で終わらせて完成形にする（ゲームオーバーなど。演出なし）
+  function endMorphNow(p) {
+    const m = p.morph;
+    if (!m) return;
+    if (m.f !== 1) Body.scale(p, 1 / m.f, 1 / m.f);
+    p.morph = null;
   }
 
   // 変身中のブロックを描く
   function drawMorphing(p, now) {
     const m = p.morph, k = scale * dpr;
     const cx = p.position.x, cy = p.position.y;
-    const R = STAGES[p.stage - 1].r * m.f * 1.2; // ふちどり・揺れまで入る半径
+    const R = p.mesh.R * m.f; // ふちどりまで入る半径（網目の外周）
     // 元の2つ: ふれた瞬間に強く光り、場所を確保するあいだに真ん中へ吸い寄せられて消える
     if (m.g < 1) {
       const e = easeOut(m.g);
       ctx.save();
       ctx.shadowColor = m.glow;
-      ctx.shadowBlur = 40 * k * (1 - m.g * 0.6);
+      ctx.shadowBlur = Math.min(20 * k, 40) * (1 - m.g * 0.6); // 重くならないよう上限つき
       for (const g of m.from) {
         const x = g.x + (cx - g.x) * e, y = g.y + (cy - g.y) * e;
         drawPiece(ctx, g.spec, x, y, g.angle, 1 - m.g, 1 - 0.2 * e, 1, 1, false);
       }
       ctx.restore();
-      // 形にそって白く光らせる（ピカッ）
-      for (const g of m.from) {
+      // 形にそって白く光らせる（ピカッ。回数制限で出さないこともある）
+      if (m.white) for (const g of m.from) {
         const x = g.x + (cx - g.x) * e, y = g.y + (cy - g.y) * e;
         const gr = STAGES[g.spec.stage - 1].r * 1.3;
         tint(layerBox(x, y, gr), lg => drawPiece(lg, g.spec, x, y, g.angle, 1, 1 - 0.2 * e, 1, 1, false), '#fff', (1 - m.g) * 0.85);
       }
     }
-    // 境目の高さ（論理座標）。場所の確保が終わってから下→上へ動く
+    // 境目の高さ（論理座標）。場所の確保が終わってから、形の下端→上端へ一定の速さで動く
     const gf = Math.min(0.9, MORPH_GROW_MS / m.dur);
-    const u = easeInOut(Math.max(0, (m.t - gf) / (1 - gf)));
-    const soft = R * 0.5;
+    const u = Math.max(0, (m.t - gf) / (1 - gf));
+    const soft = STAGES[p.stage - 1].r * m.f * 0.35;
     const yb = cy + R + soft / 2 - (2 * R + soft) * u;
-    const box = layerBox(cx, cy, R * 1.3);
+    const box = layerBox(cx, cy, R * 1.5); // ぷるぷるで網目が広がっても入る範囲
     if (!box) return;
     // 境目より下だけ残す（次の写真） / 上だけ残す（前の写真）
     const cut = below => (lg) => {
@@ -483,12 +510,12 @@ window.Game = (() => {
       gr.addColorStop(1, below ? 'rgba(0,0,0,1)' : 'rgba(0,0,0,0)');
       return gr;
     };
-    const paintNew = lg => drawBody(lg, p, now, 1, false);
+    const paintNew = lg => drawBody(lg, p, now, 1, false, true);
     if (u > 0) withLayer(box, paintNew, 'destination-in', cut(true));
     // 前の写真。新しい大きさに合わせて広げ、場所を確保するあいだにあらわれる
     const oldZoom = (STAGES[p.stage - 1].r / STAGES[m.old.stage - 1].r) * m.f;
-    const paintOld = lg => drawPiece(lg, m.old, cx, cy, p.angle, 1, oldZoom, 1, 1, false);
-    if (u < 1) withLayer(box, lg => { lg.globalAlpha = Math.min(1, m.g * 1.2); paintOld(lg); lg.globalAlpha = 1; }, 'destination-in', cut(false));
+    const paintOld = lg => drawPiece(lg, m.old, cx, cy, p.angle, Math.min(1, m.g * 1.2), oldZoom, 1, 1, false);
+    if (u < 1) withLayer(box, paintOld, 'destination-in', cut(false));
     // 境目を光の帯にする（形の中だけ。光が下から上へ走る）
     if (m.g >= 1 && u < 1) {
       const band = lg => {
@@ -540,13 +567,17 @@ window.Game = (() => {
 
   // ---- 合体の光の演出 ----
   // ふれた点: 星＋広がる輪＋まわりがパッと明るくなる。r: できあがるブロックの半径
-  function addSpark(x, y, color, now, r = 30) {
+  function addSpark(x, y, color, now, r = 30, light = true) {
     effects.push({ kind: 'spark', x, y, color, born: now, life: 500, size: r });
-    effects.push({ kind: 'flash', x, y, color, born: now, life: 380, size: r * 1.4 });
+    if (light && !calm) effects.push({ kind: 'flash', x, y, color, born: now, life: 380, size: r * 1.4 });
+  }
+  function addRing(x, y, color, now, r) {
+    effects.push({ kind: 'ring', x, y, color, born: now, life: 360, size: r });
   }
   // 変身完了: 衝撃の輪と、大きな光
   function addPop(x, y, color, now, r) {
-    effects.push({ kind: 'flash', x, y, color, born: now, life: 520, size: r * 2.2 });
+    // 大きな光はブロックの後ろ（後光）にして、新しい顔を隠さない。大きさには上限
+    if (!calm) effects.push({ kind: 'flash', back: true, x, y, color, born: now, life: 520, size: Math.min(r * 1.7, r + 60) });
     effects.push({ kind: 'ring', x, y, color, born: now, life: 480, size: r });
     effects.push({ kind: 'ring', x, y, color: '#fff', born: now + 90, life: 420, size: r * 0.8 });
   }
@@ -561,6 +592,7 @@ window.Game = (() => {
       if (!touched && Math.hypot(o.position.x - x, o.position.y - y) > r + or + OJAMA_POP_MARGIN) continue;
       removePiece(o);
       addBurst(o.position.x, o.position.y, OJAMA_COLOR, 18 + o.stage * 3, now);
+      addSpark(o.position.x, o.position.y, '#ffd23f', now, STAGES[o.stage - 1].r, takeWhite(now));
       addText(o.position.x, o.position.y, 'バイバイ！', now, 14 + o.stage);
       Sfx.ojamaPop();
     }
@@ -718,6 +750,7 @@ window.Game = (() => {
   function gameOver() {
     state = 'over';
     const now = performance.now();
+    for (const p of pieces) endMorphNow(p); // 変身中のものは完成形にしてからつぶす
     for (const p of pieces) p.crushAt = now + Math.random() * 120; // 全員くしゃっ（少しずらす）
     Sfx.over();
     document.getElementById('final-score').textContent = score;
@@ -914,7 +947,8 @@ window.Game = (() => {
   }
 
   // 1つのピースを描く（g: 描く先。badges は drawPiece と同じ）
-  function drawBody(g, p, now, alpha, badges) {
+  // peek=true: 同じフレームで2回目以降に描くとき（網目の動きの記録と描画キャッシュを触らない）
+  function drawBody(g, p, now, alpha, badges, peek = false) {
     const shake = p.overSince !== null ? Math.sin(now / 30) * 1.5 : 0;
     const [sx, sy] = crush(p, now);
     const zoom = p.morph ? p.morph.f : popZoom(p, now);
@@ -922,11 +956,84 @@ window.Game = (() => {
       // 揺れている間だけ網目でゆがめて描く（止まっているときは軽い普通の描き方）
       const x = p.position.x + shake, y = p.position.y, r = STAGES[p.stage - 1].r;
       g.globalAlpha = alpha;
-      SoftBody.draw(g, p, p.img ? spriteFor(p.img, p.stage, p.ojama) : plainSprite(p.stage, p.ojama), x, y, zoom, sx, sy, y + r * zoom, scale * dpr);
+      SoftBody.draw(g, p, p.img ? spriteFor(p.img, p.stage, p.ojama) : plainSprite(p.stage, p.ojama), x, y, zoom, sx, sy, y + r * zoom, scale * dpr, peek);
       g.globalAlpha = 1;
       if (badges && p.img && easy() && !p.ojama) badges.push([p.stage, x, y + r * zoom * (1 - sy), zoom, sx, sy]);
     } else {
       drawPiece(g, p, p.position.x + shake, p.position.y, p.angle, alpha, zoom, sx, sy, badges);
+    }
+  }
+
+  // 白い光は明るい背景に溶けるので、影は薄い暗い色にする
+  const shade = c => (c === '#ffffff' || c === '#fff' ? 'rgba(0,0,0,.3)' : c);
+  // 演出を描く。back=true: ブロックの後ろに出すもの（後光）、false: 前に出すもの
+  function drawEffects(now, back) {
+    for (const f of effects) {
+      if (!!f.back !== back) continue;
+      const t = (now - f.born) / f.life;
+      if (t < 0) continue; // 少し遅れて出る演出
+      ctx.save();
+      ctx.globalAlpha = 1 - t;
+      if (f.kind === 'flash') {
+        // まわりがパッと明るくなる光（重ねるほど明るくなる描き方）
+        const rr = f.size * (0.5 + 0.7 * easeOut(t));
+        const gr = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, rr);
+        gr.addColorStop(0, 'rgba(255,255,255,0.95)');
+        gr.addColorStop(0.35, f.color);
+        gr.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalAlpha = (1 - t) * 0.8;
+        ctx.fillStyle = gr;
+        ctx.beginPath();
+        ctx.arc(f.x, f.y, rr, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (f.kind === 'ring') {
+        // 衝撃の輪
+        ctx.strokeStyle = f.color;
+        ctx.shadowColor = shade(f.color);
+        ctx.shadowBlur = Math.min(12 * scale * dpr, 24);
+        ctx.lineWidth = 7 * (1 - t) + 1;
+        ctx.beginPath();
+        ctx.arc(f.x, f.y, f.size * (1 + 0.9 * easeOut(t)), 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (f.kind === 'spark') {
+        // 広がる輪と、きらっと光る星（大きいブロックほど大きく）
+        const z = Math.max(1, f.size / 30);
+        ctx.strokeStyle = f.color;
+        ctx.lineWidth = (4 * (1 - t) + 1) * z;
+        ctx.beginPath();
+        ctx.arc(f.x, f.y, (8 + 34 * easeOut(t)) * z, 0, Math.PI * 2);
+        ctx.stroke();
+        const sz = 22 * z * (1 - t * 0.6);
+        ctx.translate(f.x, f.y);
+        ctx.rotate(t * 1.2);
+        ctx.fillStyle = '#fff';
+        ctx.shadowColor = shade(f.color);
+        ctx.shadowBlur = Math.min(10 * scale * dpr, 20);
+        ctx.beginPath();
+        for (let i = 0; i < 8; i++) {
+          const an = (i / 8) * Math.PI * 2, d = i % 2 ? sz * 0.25 : sz;
+          ctx.lineTo(Math.cos(an) * d, Math.sin(an) * d);
+        }
+        ctx.closePath();
+        ctx.fill();
+      } else if (f.kind === 'dot') {
+        const dt = (now - f.born) / 16;
+        ctx.fillStyle = f.color;
+        ctx.beginPath();
+        ctx.arc(f.x + f.vx * dt, f.y + f.vy * dt + 0.04 * dt * dt, f.size, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.font = `900 ${f.size}px system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = '#fff';
+        const y = f.y - 30 * t;
+        ctx.strokeText(f.text, f.x, y);
+        ctx.fillStyle = '#3b2a1a';
+        ctx.fillText(f.text, f.x, y);
+      }
+      ctx.restore();
     }
   }
 
@@ -983,15 +1090,19 @@ window.Game = (() => {
       drawPiece(ctx, current, x, hy0, 0, canDrop(now) ? 1 : 0.4, 1, hx, hy);
     }
 
+    effects = effects.filter(f => now - f.born < f.life);
+    drawEffects(now, true); // ブロックの後ろに出す光
+
     // ピース（ラインを超えているものは小刻みに揺らす）
     const badges = []; // 段階の数字は、重なったピースに隠れないよう最後にまとめて描く
     for (const p of pieces) {
       if (p.morph) drawMorphing(p, now); // 変身中は数字を出さない
       else {
         drawBody(ctx, p, now, 1, badges);
-        const ft = (now - (p.flashAt || -Infinity)) / 380;
+        // 完成の瞬間の白ピカッ（短く・弱めにして、新しい顔がすぐ見えるように）
+        const ft = (now - (p.flashAt || -Infinity)) / 220;
         if (ft >= 0 && ft < 1) {
-          tint(layerBox(p.position.x, p.position.y, STAGES[p.stage - 1].r * 1.5), lg => drawBody(lg, p, now, 1, false), '#fff', (1 - ft) * 0.9);
+          tint(layerBox(p.position.x, p.position.y, p.mesh.R * 1.5), lg => drawBody(lg, p, now, 1, false, true), '#fff', (1 - ft) * 0.55);
         }
       }
     }
@@ -1013,73 +1124,7 @@ window.Game = (() => {
     }
 
     // 演出
-    effects = effects.filter(f => now - f.born < f.life);
-    for (const f of effects) {
-      const t = (now - f.born) / f.life;
-      if (t < 0) continue; // 少し遅れて出る演出
-      ctx.save();
-      ctx.globalAlpha = 1 - t;
-      if (f.kind === 'flash') {
-        // まわりがパッと明るくなる光（重ねるほど明るくなる描き方）
-        const rr = f.size * (0.5 + 0.7 * easeOut(t));
-        const gr = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, rr);
-        gr.addColorStop(0, 'rgba(255,255,255,0.95)');
-        gr.addColorStop(0.35, f.color);
-        gr.addColorStop(1, 'rgba(255,255,255,0)');
-        ctx.globalCompositeOperation = 'lighter';
-        ctx.globalAlpha = (1 - t) * 0.8;
-        ctx.fillStyle = gr;
-        ctx.beginPath();
-        ctx.arc(f.x, f.y, rr, 0, Math.PI * 2);
-        ctx.fill();
-      } else if (f.kind === 'ring') {
-        // 衝撃の輪
-        ctx.strokeStyle = f.color;
-        ctx.shadowColor = f.color;
-        ctx.shadowBlur = 12 * scale * dpr;
-        ctx.lineWidth = 7 * (1 - t) + 1;
-        ctx.beginPath();
-        ctx.arc(f.x, f.y, f.size * (1 + 0.9 * easeOut(t)), 0, Math.PI * 2);
-        ctx.stroke();
-      } else if (f.kind === 'spark') {
-        // 広がる輪と、きらっと光る星（大きいブロックほど大きく）
-        const z = Math.max(1, f.size / 30);
-        ctx.strokeStyle = f.color;
-        ctx.lineWidth = (4 * (1 - t) + 1) * z;
-        ctx.beginPath();
-        ctx.arc(f.x, f.y, (8 + 34 * easeOut(t)) * z, 0, Math.PI * 2);
-        ctx.stroke();
-        const sz = 22 * z * (1 - t * 0.6);
-        ctx.translate(f.x, f.y);
-        ctx.rotate(t * 1.2);
-        ctx.fillStyle = '#fff';
-        ctx.shadowColor = f.color;
-        ctx.shadowBlur = 10 * scale * dpr;
-        ctx.beginPath();
-        for (let i = 0; i < 8; i++) {
-          const an = (i / 8) * Math.PI * 2, d = i % 2 ? sz * 0.25 : sz;
-          ctx.lineTo(Math.cos(an) * d, Math.sin(an) * d);
-        }
-        ctx.closePath();
-        ctx.fill();
-      } else if (f.kind === 'dot') {
-        const dt = (now - f.born) / 16;
-        ctx.fillStyle = f.color;
-        ctx.beginPath();
-        ctx.arc(f.x + f.vx * dt, f.y + f.vy * dt + 0.04 * dt * dt, f.size, 0, Math.PI * 2);
-        ctx.fill();
-      } else {
-        ctx.font = `900 ${f.size}px system-ui, sans-serif`;
-        ctx.textAlign = 'center';
-        ctx.lineWidth = 4;
-        ctx.strokeStyle = '#fff';
-        const y = f.y - 30 * t;
-        ctx.strokeText(f.text, f.x, y);
-        ctx.fillStyle = '#3b2a1a';
-        ctx.fillText(f.text, f.x, y);
-      }
-      ctx.restore();
-    }
+    drawEffects(now, false);
 
     // 段階6合体の白い光
     if (now < flashUntil) {
@@ -1137,7 +1182,7 @@ window.Game = (() => {
       acc = 0;
     }
     lastFrame = now;
-    draw(now);
+    if (!(state === 'boss' && now >= flashUntil)) draw(now); // ボス戦の画面に隠れている間は描かない
     rafId = requestAnimationFrame(loop);
   }
 

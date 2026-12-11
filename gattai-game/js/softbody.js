@@ -151,8 +151,10 @@ window.SoftBody = (() => {
   // sp: { c: canvas, x, y, w, h }（中心からの論理座標）。cx, cy: 中心。
   // zoom: 合体直後のふくらみ。sx, sy, bottom: ゲームオーバーでつぶれる量と、つぶれの基準になる下端
   // px: 論理座標1あたりの画素数（キャッシュの解像度）
-  function draw(g, body, sp, cx, cy, zoom, sx, sy, bottom, px) {
+  // peek: 同じフレームで2回目に描くとき。動きの記録とキャッシュを触らず、網目でそのまま描く
+  function draw(g, body, sp, cx, cy, zoom, sx, sy, bottom, px, peek = false) {
     const m = body.mesh;
+    if (peek) { drawMesh(g, body, sp, cx, cy, zoom, sx, sy, bottom); return; }
     let moved = 0;
     for (let i = 0; i < m.o.length; i++) moved = Math.max(moved, Math.abs(m.o[i] - m.last[i]));
     m.last.set(m.o);

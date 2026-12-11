@@ -172,6 +172,7 @@ window.BossBattle = (() => {
     root.hidden = true;
     s = null;
     resolveFn = null;
+    resetZoom();
   }
 
   function finish() {
@@ -180,18 +181,21 @@ window.BossBattle = (() => {
     const res = { bonus };
     const r = resolveFn;
     stop();
-    resetZoom();
     if (r) r(res);
   }
-  // 万一拡大されたままなら、表示の設定を書き直して等倍に戻す
+  // 拡大されていたら、表示の設定をいったん別の値に書き換えて等倍に戻させる（少し待ってから元の設定へ）
+  let zoomFixing = false;
   function resetZoom() {
     const vv = window.visualViewport;
-    if (!vv || vv.scale <= 1.01) return;
+    if (!vv || vv.scale <= 1.01 || zoomFixing) return;
     const meta = document.querySelector('meta[name=viewport]');
     const c = meta.content;
-    meta.content = c.replace(/initial-scale=[^,]*/, 'initial-scale=1.0');
-    requestAnimationFrame(() => { meta.content = c; });
+    zoomFixing = true;
+    meta.content = 'width=device-width, initial-scale=1.0001, maximum-scale=1.0001, user-scalable=no, viewport-fit=cover';
+    setTimeout(() => { meta.content = c; zoomFixing = false; }, 300);
   }
+  // 戦いの途中で拡大されても、すぐ戻す
+  if (window.visualViewport) visualViewport.addEventListener('resize', () => { if (!root.hidden) resetZoom(); });
   backBtn.addEventListener('click', () => { if (s && s.phase === 'result') finish(); });
 
   // ---- 操作 ----
@@ -228,7 +232,7 @@ window.BossBattle = (() => {
     e.preventDefault();
   }, { passive: false });
   root.addEventListener('dblclick', e => e.preventDefault());
-  document.addEventListener('gesturestart', e => e.preventDefault()); // 2本指で広げる拡大も止める
+  document.addEventListener('gesturestart', (e) => { if (!root.hidden) e.preventDefault(); }); // ボス戦の間は2本指の拡大も止める
   window.addEventListener('keydown', (e) => {
     if (!s) return;
     unlock();
