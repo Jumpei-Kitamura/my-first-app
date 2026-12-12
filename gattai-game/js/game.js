@@ -335,8 +335,8 @@ window.Game = (() => {
     body.merging = false;
     body.popAt = -Infinity;
     body.lastVel = { x: 0, y: 0 };
-    // 網目の外周は、ふちどりまで含めた絵がすべて入る大きさにする
-    SoftBody.attach(body, ((sh ? sh.ext : r) + r * 0.1 + 1) / 0.98);
+    // 網目の外周は、ふちどりまで含めた絵がすべて入る大きさにする。網目は12角形なので、辺のまん中（半径の cos15° 倍）でも入るように
+    SoftBody.attach(body, ((sh ? sh.ext : r) + r * 0.12 + 1) / 0.98 / Math.cos(Math.PI / 12));
     Composite.add(engine.world, body);
     pieces.add(body);
     return body;

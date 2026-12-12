@@ -154,7 +154,8 @@ window.Cutout = (() => {
       const hairM = masks[1].getAsFloat32Array();
       const faceM = masks[3].getAsFloat32Array();
       const otherM = masks[5].getAsFloat32Array();
-      const region = headRegion(p => hairM[p] + otherM[p], mw, fx0, fx1, fy0, fy1);
+      const bgM = masks[0].getAsFloat32Array();
+      const region = headRegion(p => 1 - bgM[p], mw, fx0, fx1, fy0, fy1);
       alpha = new Float32Array(mw * mh);
       for (let y = 0; y < mh; y++) {
         for (let x = 0; x < mw; x++) {
@@ -195,7 +196,7 @@ window.Cutout = (() => {
   //   - 横は顔の両はしから顔の幅の 0.9 倍まで（長い髪のため）。下の限りは呼ぶ側で決める
   //   - 顔の中心より上は、頭の形のだ円の中だけ（外側 8% で、だんだん消す）。頭の上の暗い背景を髪と
   //     まちがえても、頭から角のように飛び出して残らないように。だ円の横は顔の両はしから顔の幅の半分まで、
-  //     高さは顔のまん中で測った髪のてっぺんまで。下の広い範囲へは、顔の高さの 30% でなだらかにつなぐ
+  //     高さは顔のまん中で測った頭のてっぺんまで。下の広い範囲へは、顔の高さの 30% でなだらかにつなぐ
   function headRegion(conf, mw, fx0, fx1, fy0, fy1) {
     const fw = fx1 - fx0, fh = fy1 - fy0;
     const left = fx0 - fw * 0.9, right = fx1 + fw * 0.9;
@@ -212,24 +213,23 @@ window.Cutout = (() => {
     };
   }
 
-  // 顔の上の端から、頭のてっぺん（髪・帽子）までの高さ（マスクの画素）。
-  // 顔のまん中の帯（顔の幅の 40%）を上へたどり、おでこの肌をこえて、髪らしさが続くところまでを数える。
-  // 横の出っぱりにはつられない。顔の高さの 15%〜60% におさめる（髪が短くても、帯の上の背景まで髪とみても、ほどほどに）
+  // 顔の上の端から、頭のてっぺん（髪・頭の肌・帽子）までの高さ（マスクの画素）。conf は「背景でない」らしさ。
+  // 顔のまん中の帯（顔の幅の 40%）を上へたどり、頭らしさが続くところまでを数える（雑音で1〜2行とぎれても続ける）。
+  // 横の出っぱりにはつられない。顔の高さの 15%〜60% におさめ、測れなければ 45% にする
   function hairRise(conf, mw, dcx, fy0, fw, fh) {
     const bx0 = Math.max(0, Math.round(dcx - fw * 0.2)), bx1 = Math.min(mw - 1, Math.round(dcx + fw * 0.2));
-    const lo = fh * 0.15, hi = fh * 0.6;
-    const isHair = y => {
+    const lo = fh * 0.15, hi = fh * 0.6, gapMax = Math.max(1, Math.round(fh * 0.02));
+    const isHead = y => {
       let s = 0;
       for (let x = bx0; x <= bx1; x++) s += conf(y * mw + x);
-      return s / (bx1 - bx0 + 1) >= 0.35;
+      return s / (bx1 - bx0 + 1) >= 0.5;
     };
-    let y = Math.floor(fy0), seen = false;
-    for (; y > 0 && fy0 - y < hi; y--) {
-      const h = isHair(y - 1);
-      if (h) seen = true;
-      else if (seen || fy0 - y > fh * 0.3) break; // 髪が切れた（またはおでこの上に髪がない）
+    let top = -1, gap = 0;
+    for (let y = Math.floor(fy0) - 1; y >= 0 && fy0 - y <= hi; y--) {
+      if (isHead(y)) { top = y; gap = 0; } else if (top >= 0 && ++gap > gapMax) break;
+      else if (top < 0 && fy0 - y > fh * 0.3) break; // 顔の上の端のすぐ上に頭がない
     }
-    return seen ? Math.min(hi, Math.max(lo, fy0 - y)) : lo;
+    return top < 0 ? fh * 0.45 : Math.min(hi, Math.max(lo, fy0 - top));
   }
 
   // 顔を見つけて、いちばん大きい顔の輪郭（元画像の座標）を返す
