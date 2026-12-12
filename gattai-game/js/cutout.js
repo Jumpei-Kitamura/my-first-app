@@ -148,23 +148,23 @@ window.Cutout = (() => {
       // 顔のまわりだけを見る（ほかの人の髪や、首から下を拾わない）
       const fx0 = Math.min(...xs) * sx, fx1 = Math.max(...xs) * sx;
       const fy0 = Math.min(...ys) * sy, fy1 = Math.max(...ys) * sy;
-      const fw = fx1 - fx0, fh = fy1 - fy0;
-      const left = fx0 - fw * 0.9, right = fx1 + fw * 0.9, top = fy0 - fh * 1.2;
+      const fh = fy1 - fy0;
       const chin = fy1 + fh * 0.08;     // 顔の肌・めがね等はあごまで
       const hairBottom = fy1 + fh * 0.8; // 長い髪はあごの下まで入れる
       const hairM = masks[1].getAsFloat32Array();
       const faceM = masks[3].getAsFloat32Array();
       const otherM = masks[5].getAsFloat32Array();
+      const region = headRegion(p => hairM[p] + otherM[p], mw, fx0, fx1, fy0, fy1);
       alpha = new Float32Array(mw * mh);
       for (let y = 0; y < mh; y++) {
-        if (y < top) continue;
         for (let x = 0; x < mw; x++) {
-          if (x < left || x > right) continue;
+          const w = region(x, y);
+          if (!w) continue;
           const p = y * mw + x;
           let a = 0;
           if (y <= hairBottom) a += hairM[p];
           if (y <= chin) a += faceM[p] + otherM[p];
-          alpha[p] = a;
+          alpha[p] = a * w;
         }
       }
     });
@@ -185,8 +185,51 @@ window.Cutout = (() => {
     const cx = xs.reduce((a, b) => a + b, 0) / xs.length, cy = ys.reduce((a, b) => a + b, 0) / ys.length;
     const seed = Math.round(cy * mh / src.height) * mw + Math.round(cx * mw / src.width);
     // 髪は少し自信がなくても入れ、まわりを顔の幅の約7%広げて切る（髪の先やまわりも少し残す）
+    // その前に、顔の幅の約10%より細い出っぱり（髪とまちがえた背景のかけらなど）を取りのぞく
     const faceW = (Math.max(...xs) - Math.min(...xs)) * mw / src.width;
-    return cutByAlpha(src, alpha, mw, mh, seed, 'うまく切り抜けませんでした', 0.005, { thr: 0.35, grow: Math.max(3, faceW * 0.07) });
+    return cutByAlpha(src, alpha, mw, mh, seed, 'うまく切り抜けませんでした', 0.005,
+      { thr: 0.35, grow: Math.max(3, faceW * 0.07), open: Math.max(2, faceW * 0.05) });
+  }
+
+  // 顔のまわりの、頭として見てよい範囲（マスクの画素）。(x, y) → 0〜1 の重みを返す関数
+  //   - 横は顔の両はしから顔の幅の 0.9 倍まで（長い髪のため）。下の限りは呼ぶ側で決める
+  //   - 顔の中心より上は、頭の形のだ円の中だけ（外側 8% で、だんだん消す）。頭の上の暗い背景を髪と
+  //     まちがえても、頭から角のように飛び出して残らないように。だ円の横は顔の両はしから顔の幅の半分まで、
+  //     高さは顔のまん中で測った髪のてっぺんまで。下の広い範囲へは、顔の高さの 30% でなだらかにつなぐ
+  function headRegion(conf, mw, fx0, fx1, fy0, fy1) {
+    const fw = fx1 - fx0, fh = fy1 - fy0;
+    const left = fx0 - fw * 0.9, right = fx1 + fw * 0.9;
+    const dcx = (fx0 + fx1) / 2, dcy = (fy0 + fy1) / 2;
+    const dax = fw, wide = dcx - left, widen = fh * 0.3;
+    const day = fh * 0.5 + hairRise(conf, mw, dcx, fy0, fw, fh) + fh * 0.05;
+    const FADE = 0.08;
+    return (x, y) => {
+      if (x < left || x > right) return 0;
+      if (y >= dcy + widen) return 1;
+      const ax = y < dcy ? dax : dax + (wide - dax) * ((y - dcy) / widen);
+      const e = Math.hypot((x - dcx) / ax, y < dcy ? (y - dcy) / day : 0);
+      return e <= 1 ? 1 : Math.max(0, 1 - (e - 1) / FADE);
+    };
+  }
+
+  // 顔の上の端から、頭のてっぺん（髪・帽子）までの高さ（マスクの画素）。
+  // 顔のまん中の帯（顔の幅の 40%）を上へたどり、おでこの肌をこえて、髪らしさが続くところまでを数える。
+  // 横の出っぱりにはつられない。顔の高さの 15%〜60% におさめる（髪が短くても、帯の上の背景まで髪とみても、ほどほどに）
+  function hairRise(conf, mw, dcx, fy0, fw, fh) {
+    const bx0 = Math.max(0, Math.round(dcx - fw * 0.2)), bx1 = Math.min(mw - 1, Math.round(dcx + fw * 0.2));
+    const lo = fh * 0.15, hi = fh * 0.6;
+    const isHair = y => {
+      let s = 0;
+      for (let x = bx0; x <= bx1; x++) s += conf(y * mw + x);
+      return s / (bx1 - bx0 + 1) >= 0.35;
+    };
+    let y = Math.floor(fy0), seen = false;
+    for (; y > 0 && fy0 - y < hi; y--) {
+      const h = isHair(y - 1);
+      if (h) seen = true;
+      else if (seen || fy0 - y > fh * 0.3) break; // 髪が切れた（またはおでこの上に髪がない）
+    }
+    return seen ? Math.min(hi, Math.max(lo, fy0 - y)) : lo;
   }
 
   // 顔を見つけて、いちばん大きい顔の輪郭（元画像の座標）を返す
@@ -307,6 +350,7 @@ window.Cutout = (() => {
 
   // 確からしさのマスク（alpha、mw×mh）から切り抜く。seed >= 0 ならその点を含むかたまり、-1 ならいちばん大きいかたまりを使う
   // opts.thr: かたまりとみなす確からしさ / opts.grow: まわりを何画素（マスクの画素）広げて切るか
+  // opts.open: これの2倍より細い出っぱりを取りのぞく（マスクの画素）
   function cutByAlpha(src, alpha, mw, mh, seed, notFoundMsg, minFrac = 0.03, opts = {}) {
     const thr = opts.thr || 0.5, grow = opts.grow || 0;
     // いちばん大きいかたまり（4近傍）だけを残す
@@ -328,6 +372,7 @@ window.Cutout = (() => {
       id++;
     }
     if (bestId < 0 || bestSize < mw * mh * minFrac) throw new CutoutError(notFoundMsg);
+    if (opts.open > 0) openComp(comp, bestId, mw, mh, opts.open, seed);
     if (grow > 0) return cutGrown(src, comp, bestId, mw, mh, grow);
 
     // かたまりの範囲と、その外周の点（凸包の材料）
@@ -380,14 +425,47 @@ window.Cutout = (() => {
     return { canvas: c, hull };
   }
 
+  // かたまりから、幅が 2r より細い出っぱり（細いすじでつながった背景のかけら・角）を取りのぞく。
+  // いったん r 画素けずって、seed を含む（なければいちばん大きい）かたまりだけを残し、r 画素もどす
+  function openComp(comp, id, mw, mh, r, seed) {
+    const dOut = distanceTo(p => comp[p] !== id, mw, mh);
+    const core = new Int32Array(mw * mh).fill(-1);
+    let keepId = -1, keepSize = 0;
+    const stack = [];
+    for (let s = 0, cid = 0; s < core.length; s++) {
+      if (dOut[s] <= r || core[s] !== -1) continue;
+      let size = 0;
+      core[s] = cid; stack.push(s);
+      while (stack.length) {
+        const p = stack.pop(); size++;
+        const x = p % mw, y = (p / mw) | 0;
+        for (const q of [x > 0 ? p - 1 : -1, x < mw - 1 ? p + 1 : -1, y > 0 ? p - mw : -1, y < mh - 1 ? p + mw : -1]) {
+          if (q >= 0 && core[q] === -1 && dOut[q] > r) { core[q] = cid; stack.push(q); }
+        }
+      }
+      if (seed >= 0 && core[seed] === cid) { keepId = cid; keepSize = Infinity; }
+      else if (size > keepSize) { keepId = cid; keepSize = size; }
+      cid++;
+    }
+    if (keepId < 0) return; // 全体が細すぎるときは、そのまま使う
+    const dIn = distanceTo(p => core[p] === keepId, mw, mh);
+    for (let p = 0; p < comp.length; p++) if (comp[p] === id && dIn[p] > r + 0.5) comp[p] = -1;
+  }
+
   // かたまりのまわりを grow 画素ぶん広げて切り抜く（髪の先や、まわりの少しの背景まで入れる）
   // 外側の feather 画素はだんだん透明にして、境目をやわらかくする
   function cutGrown(src, comp, id, mw, mh, grow) {
     const feather = Math.max(2, grow * 0.35);
     const far = grow + feather;
-    // かたまりからの距離（2回なぞる近似。斜めは √2）
+    const dist = distanceTo(p => comp[p] === id, mw, mh);
+    // 広げた範囲・外周の点・透明度
+    return cutWithin(src, dist, mw, mh, grow, feather, far);
+  }
+
+  // inside(p) が true の画素までの距離（2回なぞる近似。斜めは √2）。true の画素は 0
+  function distanceTo(inside, mw, mh) {
     const dist = new Float32Array(mw * mh);
-    for (let p = 0; p < dist.length; p++) dist[p] = comp[p] === id ? 0 : 1e9;
+    for (let p = 0; p < dist.length; p++) dist[p] = inside(p) ? 0 : 1e9;
     const D2 = Math.SQRT2;
     for (let y = 0; y < mh; y++) for (let x = 0; x < mw; x++) {
       const p = y * mw + x;
@@ -413,7 +491,11 @@ window.Cutout = (() => {
       }
       dist[p] = d;
     }
-    // 広げた範囲・外周の点・透明度
+    return dist;
+  }
+
+  // かたまりからの距離 dist をもとに、grow まではくっきり、その外の feather はだんだん透明にして切り抜く
+  function cutWithin(src, dist, mw, mh, grow, feather, far) {
     const mc = document.createElement('canvas');
     mc.width = mw; mc.height = mh;
     const mg = mc.getContext('2d');
