@@ -186,6 +186,9 @@
   }
   .panel h2 { margin: 0; font-size: 26px; }
   .panel p { margin: 0 0 6px; }
+  .panel .over-reason { color: #c0313d; font-weight: 700; font-size: 14px; margin: 0; }
+  .panel .over-reason:empty { display: none; }
+  #home .rules { font-size: 12px; color: var(--muted); margin: 4px 8px 0; text-align: center; line-height: 1.6; }
 
   /* ラスボス戦 */
   #battle {
@@ -296,6 +299,7 @@
     </div>
   </div>
   <p class="mode-help" id="mode-help"></p>
+  <p class="rules">同じ段階のブロックをくっつけると合体して大きくなるよ。<br>ブロックが赤い線より上に2秒いるとゲームオーバー。<br>お邪魔ブロックは、そばで合体させると消せる。大きいお邪魔ほど、高い段階の合体で消すほど高得点！</p>
   <div class="jelly" role="group" aria-label="ぷるぷる">
     <span>ぷるぷる</span>
     <div class="seg" id="jelly-seg">
@@ -343,6 +347,7 @@
   <div class="panel">
     <h2>ゲームオーバー</h2>
     <div id="new-record" hidden>🎉 新記録！</div>
+    <p class="over-reason" id="over-reason"></p>
     <p>スコア <b id="final-score">0</b><br><small>ベスト <span id="final-best">0</span></small></p>
     <button class="primary" id="retry">もういちど</button>
     <button class="secondary" data-go="home">ホームへ</button>

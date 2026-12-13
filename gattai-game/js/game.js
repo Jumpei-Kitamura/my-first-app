@@ -40,7 +40,7 @@ window.Game = (() => {
   let jellyMode = localStorage.getItem('gattai-jelly') || 'weak';
   if (!(jellyMode in JELLY_LEVELS)) jellyMode = 'weak';
   const jellyPower = () => JELLY_LEVELS[jellyMode];
-  const CRUSH_MS = 350;
+  const CRUSH_MS = 350; // ゲームオーバーでくしゃっとつぶれる時間
 
   // ---- 見分けやすさ: easy=段階の数字と色分けあり / normal=顔だけで見分ける ----
   // normal でも、写真がない段階は色の丸のまま（顔がないと見分けられないため）
@@ -51,14 +51,19 @@ window.Game = (() => {
   // ---- お邪魔ブロック（顔はラスボスの写真） ----
   // ときどきランダムな位置に上から降る（OJAMA_WARN_MS 前に「！」で予告）。
   // そばで普通のブロックが合体するとはじけて消える。お邪魔どうし（同じレベル）がくっつくと1つ大きくなる。
-  // 大きさは段階と同じ（レベル n = 段階 n の大きさ）。得点にはならない
+  // 大きさは段階と同じ（レベル n = 段階 n の大きさ）。
+  // 消したときの点 = お邪魔の大きさの点（OJAMA_SIZE_POINTS）× 消した合体のブロックの段階（1〜6）
+  // 例: 段階4の大きさのお邪魔を段階1どうしの合体で消す → 2×1 = 2点、段階5どうしで消す → 2×5 = 10点
+  //     段階6の大きさのお邪魔を段階5どうしで消す → 8×5 = 40点
   const OJAMA_COLOR = '#5b5b66';
   const OJAMA_START_LEVEL = 4;   // 段階4の大きさで降ってくる
   const OJAMA_FIRST_MS = 8000;           // ゲーム開始から最初に降るまで（ゲーム内時間）
   const OJAMA_GAP_MS = [5000, 10000];    // その後の間隔（この範囲でランダム）
   const OJAMA_WARN_MS = 1000;
   const OJAMA_MAX = 4;                   // 同時にいられる数
-  const OJAMA_POP_MARGIN = 14;           // 合体した場所からこの距離（ふち同士）までのお邪魔は消える // ゲームオーバーでくしゃっとつぶれる時間
+  const OJAMA_POP_MARGIN = 14;           // 合体した場所からこの距離（ふち同士）までのお邪魔は消える
+  const OJAMA_SIZE_POINTS = [0, 0, 0, 2, 4, 8]; // お邪魔の大きさ（レベル1〜6）ごとの点。1つ大きいと2倍（面積もほぼ2倍）
+  const ojamaPoints = (level, byStage) => OJAMA_SIZE_POINTS[level - 1] * byStage;
 
   // ---- DOM ----
   const canvas = document.getElementById('game');
@@ -241,6 +246,7 @@ window.Game = (() => {
   let engine, pieces, score, aimX, current, next, lastDropAt, pendingMerges, simTime, effects, flashUntil;
   let nextOjamaAt = Infinity, ojamaWarn = null; // 次のお邪魔が降る時刻（ゲーム内時間）と、予告中のお邪魔
   let state = 'stopped'; // stopped / playing / boss / over
+  let culprit = null; // ゲームオーバーの原因になったピース（赤く囲んで見せる）
   let session = 0;       // start/stop ごとに増やし、古い非同期処理を無効にする
   let images = { boss: [] };
   let hintShown = !localStorage.getItem('gattai-hint-done-v2');
@@ -310,6 +316,7 @@ window.Game = (() => {
     simTime = 0;
     nextOjamaAt = OJAMA_FIRST_MS;
     ojamaWarn = null;
+    culprit = null;
     score = 0;
     bestAtStart = best;
     aimX = W / 2;
@@ -383,7 +390,7 @@ window.Game = (() => {
         Body.setVelocity(p, { x: 0, y: -1 });
         continue;
       }
-      popOjamaNear(x, y, STAGES[Math.min(stage, MAX_STAGE - 1)].r, now, a, b);
+      popOjamaNear(x, y, STAGES[Math.min(stage, MAX_STAGE - 1)].r, now, a, b, stage);
       if (stage === MAX_STAGE) {
         addBurst(x, y, mergeGlow(stage, false), 40, now);
         addText(x, y, '+' + FINAL_BONUS, now, 28);
@@ -583,8 +590,8 @@ window.Game = (() => {
   }
 
   // 合体したブロック（a, b）にふれていた、または合体した場所のすぐそばにいるお邪魔をはじけさせる
-  // r: 合体でできたブロックの半径
-  function popOjamaNear(x, y, r, now, a, b) {
+  // r: 合体でできたブロックの半径 / byStage: 合体したブロック（a, b）の段階。高いほど点が多い
+  function popOjamaNear(x, y, r, now, a, b, byStage) {
     for (const o of [...pieces]) {
       if (!o.ojama || o.merging) continue;
       const touched = o.touch && (o.touch.has(a) || o.touch.has(b));
@@ -593,7 +600,10 @@ window.Game = (() => {
       removePiece(o);
       addBurst(o.position.x, o.position.y, OJAMA_COLOR, 18 + o.stage * 3, now);
       addSpark(o.position.x, o.position.y, '#ffd23f', now, STAGES[o.stage - 1].r, takeWhite(now));
-      addText(o.position.x, o.position.y, 'バイバイ！', now, 14 + o.stage);
+      const pts = ojamaPoints(o.stage, byStage);
+      updateScore(pts);
+      addText(o.position.x, o.position.y - 10, 'バイバイ！', now, 14 + o.stage);
+      addText(o.position.x, o.position.y + 14 + o.stage, '+' + pts, now, 16 + Math.min(pts, 48) / 3); // 点が大きいほど大きな字
       Sfx.ojamaPop();
     }
   }
@@ -740,7 +750,7 @@ window.Game = (() => {
       if (simTime - p.bornAt < 1000) continue; // 落としたばかりのピースは対象外
       if (p.bounds.min.y < LINE_Y) {
         if (p.overSince === null) p.overSince = simTime;
-        if (simTime - p.overSince > OVER_LIMIT_MS) return gameOver();
+        if (simTime - p.overSince > OVER_LIMIT_MS) { culprit = p; return gameOver(); }
       } else {
         p.overSince = null;
       }
@@ -756,6 +766,11 @@ window.Game = (() => {
     document.getElementById('final-score').textContent = score;
     document.getElementById('final-best').textContent = best;
     document.getElementById('new-record').hidden = !(score > bestAtStart && score > 0);
+    // なぜ終わったのかを書く（赤い線の上に OVER_LIMIT_MS いたブロックがあった）
+    const sec = OVER_LIMIT_MS / 1000;
+    document.getElementById('over-reason').textContent = culprit
+      ? (culprit.ojama ? 'お邪魔ブロック' : 'ブロック') + `が赤い線の上に${sec}秒いたよ`
+      : '';
     gameoverEl.classList.add('show');
   }
   document.getElementById('retry').addEventListener('click', reset);
@@ -1037,6 +1052,61 @@ window.Game = (() => {
     }
   }
 
+  // 線を超えているピースに「あと何秒」のタイマーを出す（線の上、そのピースの真上）
+  function drawOverCountdown(now) {
+    const overs = [...pieces].filter(p => p.overSince !== null);
+    if (!overs.length) return;
+    for (const p of overs) {
+      const left = Math.max(0, OVER_LIMIT_MS - (simTime - p.overSince));
+      const x = Math.max(WALL + 18, Math.min(W - WALL - 18, p.position.x)), y = LINE_Y;
+      ctx.save();
+      ctx.fillStyle = '#fff';
+      ctx.beginPath();
+      ctx.arc(x, y, 16, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#e63946';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(x, y, 14, -Math.PI / 2, -Math.PI / 2 + (Math.PI * 2 * left) / OVER_LIMIT_MS);
+      ctx.stroke();
+      ctx.fillStyle = '#e63946';
+      ctx.font = '900 16px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(Math.ceil(left / 1000)), x, y + 1);
+      ctx.restore();
+    }
+    // 何が起きているかを言葉でも出す（点滅）
+    if (Math.floor(now / 300) % 2) {
+      ctx.save();
+      const msg = '線の上にいるよ！ おりないとゲームオーバー';
+      ctx.font = '800 13px system-ui, sans-serif';
+      const tw = ctx.measureText(msg).width + 20, by = LINE_Y + 22;
+      ctx.fillStyle = 'rgba(230,57,70,.92)';
+      ctx.beginPath();
+      ctx.roundRect ? ctx.roundRect((W - tw) / 2, by, tw, 24, 12) : ctx.rect((W - tw) / 2, by, tw, 24);
+      ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(msg, W / 2, by + 12.5);
+      ctx.restore();
+    }
+  }
+  // ゲームオーバーの原因になったピースを赤い丸で囲む
+  function drawCulprit(now) {
+    if (!pieces.has(culprit)) return;
+    const { x, y } = culprit.position, r = STAGES[culprit.stage - 1].r;
+    ctx.save();
+    ctx.strokeStyle = '#e63946';
+    ctx.lineWidth = 4 + Math.sin(now / 150) * 1.5;
+    ctx.setLineDash([10, 6]);
+    ctx.beginPath();
+    ctx.arc(x, y, r * 1.25 + 6, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   function draw(now) {
     const k = scale * dpr;
     ctx.setTransform(k, 0, 0, k, 0, 0);
@@ -1073,6 +1143,19 @@ window.Game = (() => {
     ctx.lineTo(W - WALL, LINE_Y);
     ctx.stroke();
     ctx.restore();
+    // 線のルールを線のそばに書いておく（積み上がってくると濃くなる）
+    ctx.save();
+    ctx.font = '800 11px system-ui, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'bottom';
+    ctx.globalAlpha = 0.6 + 0.4 * danger;
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#f3dfc0';
+    const rule = `この線より上に${OVER_LIMIT_MS / 1000}秒いるとアウト`;
+    ctx.strokeText(rule, W - WALL - 4, LINE_Y - 3);
+    ctx.fillStyle = '#c0313d';
+    ctx.fillText(rule, W - WALL - 4, LINE_Y - 3);
+    ctx.restore();
 
     // 構えているピースとガイド線
     if (state === 'playing') {
@@ -1107,6 +1190,9 @@ window.Game = (() => {
       }
     }
     for (const b of badges) drawBadge(ctx, ...b);
+
+    if (state === 'playing') drawOverCountdown(now);
+    if (state === 'over' && culprit) drawCulprit(now);
 
     // お邪魔の予告（降ってくる場所に「！」を点滅させる）
     if (ojamaWarn && state === 'playing' && Math.floor(now / 150) % 2) {
@@ -1234,7 +1320,7 @@ window.Game = (() => {
     get state() { return state; },
     get score() { return score; },
     get simTime() { return simTime; },
-    get pieces() { return [...pieces].map(p => ({ stage: p.stage, ojama: p.ojama, x: p.position.x, y: p.position.y, photo: !!p.img, verts: p.vertices.length, angle: p.angle, jelly: p.mesh.size, meshOn: p.mesh.active })); },
+    get pieces() { return [...pieces].map(p => ({ stage: p.stage, ojama: p.ojama, x: p.position.x, y: p.position.y, photo: !!p.img, verts: p.vertices.length, angle: p.angle, jelly: p.mesh.size, meshOn: p.mesh.active, over: p.overSince !== null, top: p.bounds.min.y })); },
     spawn: (stage, x, y) => createPiece(makeSpec(stage), x, y),
     spawnOjama: (level, x, y) => createPiece(makeOjamaSpec(level), x, y),
     ojamaSoon: () => { nextOjamaAt = simTime; },
@@ -1242,6 +1328,9 @@ window.Game = (() => {
     setCurrent: (stage) => { current = makeSpec(stage); },
     get held() { return held.jelly; },
     gameOver: () => state === 'playing' && gameOver(),
+    get current() { return current.stage; },
+    aim: (x) => { aimX = x; },
+    drop: () => drop(),
   };
 
   return api;
