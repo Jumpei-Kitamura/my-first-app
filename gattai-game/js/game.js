@@ -1143,19 +1143,6 @@ window.Game = (() => {
     ctx.lineTo(W - WALL, LINE_Y);
     ctx.stroke();
     ctx.restore();
-    // 線のルールを線のそばに書いておく（積み上がってくると濃くなる）
-    ctx.save();
-    ctx.font = '800 11px system-ui, sans-serif';
-    ctx.textAlign = 'right';
-    ctx.textBaseline = 'bottom';
-    ctx.globalAlpha = 0.6 + 0.4 * danger;
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = '#f3dfc0';
-    const rule = `この線より上に${OVER_LIMIT_MS / 1000}秒いるとアウト`;
-    ctx.strokeText(rule, W - WALL - 4, LINE_Y - 3);
-    ctx.fillStyle = '#c0313d';
-    ctx.fillText(rule, W - WALL - 4, LINE_Y - 3);
-    ctx.restore();
 
     // 構えているピースとガイド線
     if (state === 'playing') {
