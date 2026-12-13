@@ -28,7 +28,7 @@ window.Game = (() => {
   const MAX_STAGE = STAGES.length;           // 6
   // 落とすブロックの出やすさ（%）。小さいほど出やすく、段階5・6は落ちてこない（合体でだけできる）
   const SPAWN_WEIGHTS = [45, 32, 18, 5, 0, 0];
-  const MORPH_MS_PER_STAGE = 1000; // 合体の変身にかける時間＝くっついたブロックの段階×これ（段階1どうし→1秒 … 段階5どうし→5秒、ゲーム内時間）
+  const MORPH_MS = 1000; // 合体の変身にかける時間。どの段階でも同じ1秒（ゲーム内時間）。この間は続けて合体しない
   const MORPH_GROW_MS = 300;       // 合体の最初に、できあがる大きさまで当たり判定を広げて場所を確保する時間
   const MERGE_POINTS = [0, 1, 3, 6, 10, 15]; // 段階nが生まれたときの点（index = 生まれた段階-1）
   const FINAL_BONUS = 50;                    // 段階6どうしが消えたときのボーナス
@@ -437,7 +437,7 @@ window.Game = (() => {
     Body.scale(p, f0, f0);
     const ghost = q => ({ spec: { stage: q.stage, img: q.img, ojama: q.ojama }, x: q.position.x, y: q.position.y, angle: q.angle });
     p.morph = {
-      t0: simTime, dur: a.stage * MORPH_MS_PER_STAGE, f0, f: f0, g: 0, t: 0,
+      t0: simTime, dur: MORPH_MS, f0, f: f0, g: 0, t: 0,
       from: [ghost(a), ghost(b)], old: ghost(a).spec, glow: mergeGlow(p.stage, p.ojama), done, white,
     };
   }
