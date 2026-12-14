@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#f7f3ec">
+<title>今日の色</title>
+<meta name="description" content="1日1回、全員おなじお手本の色。30秒で絵の具を混ぜて、どれだけ近づけるか。">
+<meta property="og:title" content="今日の色">
+<meta property="og:description" content="1日1回、全員おなじお手本の色。30秒で絵の具を混ぜて、どれだけ近づけるか。">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%8E%A8%3C/text%3E%3C/svg%3E">
+<style>
+  :root {
+    --bg: #f7f3ec; --ink: #2e2a25; --muted: #8a8075; --card: #ffffff; --line: #e2d9ca; --accent: #2e2a25;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #1d1b19; --ink: #f2ede6; --muted: #a49a8e; --card: #2a2724; --line: #3a3530; --accent: #f2ede6; }
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; background: var(--bg); color: var(--ink);
+    font-family: "Hiragino Maru Gothic ProN", "Rounded Mplus 1c", "M PLUS Rounded 1c", system-ui, sans-serif;
+    overscroll-behavior: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+  }
+  main {
+    min-height: 100%; min-height: 100dvh; display: flex; flex-direction: column; align-items: center;
+    padding: max(14px, env(safe-area-inset-top)) 14px max(14px, env(safe-area-inset-bottom)); gap: 12px;
+  }
+  header { text-align: center; }
+  h1 { margin: 0; font-size: 22px; font-weight: 800; letter-spacing: .04em; }
+  .sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
+
+  /* お手本（左）とわたし（右）を1つの円で並べる */
+  .swatch { width: min(78vw, 340px, calc(100dvh - 380px)); min-width: 200px; aspect-ratio: 1; position: relative; }
+  .half { position: absolute; top: 0; bottom: 0; width: 50%; transition: background-color .25s; }
+  .half.l { left: 0; border-radius: 999px 0 0 999px; }
+  .half.r { right: 0; border-radius: 0 999px 999px 0; }
+  .half.empty { background: repeating-linear-gradient(45deg, var(--card) 0 10px, var(--line) 10px 20px); }
+  .tag { position: absolute; bottom: -24px; width: 50%; text-align: center; font-size: 13px; color: var(--muted); }
+  .tag.l { left: 0; } .tag.r { right: 0; }
+  #pct { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    font-size: 44px; font-weight: 800; color: #fff; text-shadow: 0 2px 10px rgba(0,0,0,.45); pointer-events: none; opacity: 0; transition: opacity .3s; }
+  .done #pct { opacity: 1; }
+
+  .timebar { width: min(78vw, 340px); height: 8px; border-radius: 99px; background: var(--line); overflow: hidden; margin-top: 18px; }
+  #timefill { height: 100%; width: 100%; background: var(--ink); border-radius: 99px; }
+  .hint { color: var(--muted); font-size: 13px; text-align: center; min-height: 1.2em; }
+
+  .paints { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+  .paint { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+  .pot {
+    width: 54px; height: 54px; border-radius: 50%; border: 3px solid var(--line); cursor: pointer; touch-action: manipulation;
+    box-shadow: 0 2px 6px rgba(0,0,0,.15); transition: transform .08s;
+  }
+  .pot:active { transform: scale(.9); }
+  .n { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; min-height: 1.2em; }
+  .controls { display: flex; gap: 12px; align-items: center; }
+  button { font: inherit; cursor: pointer; touch-action: manipulation; }
+  button:disabled { opacity: .4; cursor: default; }
+  .round { width: 52px; height: 52px; border-radius: 50%; border: 0; background: var(--card); color: var(--ink); font-size: 24px; box-shadow: 0 2px 6px rgba(0,0,0,.12); }
+  .primary { font-size: 18px; font-weight: 800; border: 0; border-radius: 999px; padding: 12px 28px; background: var(--accent); color: var(--bg); }
+  #result { display: none; flex-direction: column; align-items: center; gap: 8px; text-align: center; }
+  .done #result { display: flex; }
+  .done .paints, .done .controls, .done .hint, .done .timebar { display: none; }
+  .big { font-size: 20px; font-weight: 800; }
+  .muted { color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; }
+  #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--ink); color: var(--bg);
+    padding: 8px 16px; border-radius: 999px; font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  #toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<main id="app">
+  <header>
+    <h1>今日の色</h1>
+    <div class="sub" id="sub"></div>
+  </header>
+  <div class="swatch">
+    <div class="half l" id="target"></div>
+    <div class="half r empty" id="mine"></div>
+    <div id="pct"></div>
+    <div class="tag l">お手本</div>
+    <div class="tag r">あなた</div>
+  </div>
+  <div class="timebar"><div id="timefill"></div></div>
+  <div class="hint" id="hint">絵の具をタップして混ぜよう。30秒・1日1回だけ</div>
+  <div class="paints" id="paints"></div>
+  <div class="controls">
+    <button class="round" id="reset" aria-label="最初から">↺</button>
+    <button class="primary" id="submit" disabled>これで決定</button>
+  </div>
+  <section id="result">
+    <div class="big" id="verdict"></div>
+    <div class="muted" id="recipe"></div>
+    <button class="primary" id="share">結果をシェア</button>
+    <div class="muted" id="next"></div>
+  </section>
+</main>
+<div id="toast"></div>
+<script src="color.js"></script>
+<script>
+(function () {
+  'use strict';
+  var C = window.Iro;
+  var now = function () { return Date.now(); };
+  var key = C.jstDateKey(now());
+  var p = C.puzzleFor(key);
+  var STORE = 'iro:' + key;
+  var state = load() || { drops: [0, 0, 0, 0, 0], startedAt: 0, score: null };
+
+  var $ = function (id) { return document.getElementById(id); };
+  var app = $('app');
+  var d = new Date(Date.parse(key));
+  $('sub').textContent = '#' + p.number + '　' + (d.getUTCMonth() + 1) + '月' + d.getUTCDate() + '日';
+  $('target').style.backgroundColor = p.hex;
+
+  // 絵の具のつぼ
+  $('paints').innerHTML = C.PAINTS.map(function (pt, i) {
+    return '<div class="paint"><button class="pot" data-i="' + i + '" aria-label="' + pt.name + 'を1滴" style="background:' +
+      C.toHex(pt.rgb) + '"></button><div class="n" id="n' + i + '"></div></div>';
+  }).join('');
+  Array.prototype.forEach.call(document.querySelectorAll('.pot'), function (b) {
+    b.addEventListener('click', function () { addDrop(+b.getAttribute('data-i')); });
+  });
+
+  function total() { return state.drops.reduce(function (a, b) { return a + b; }, 0); }
+  function done() { return state.score !== null; }
+  function leftMs() { return state.startedAt ? C.TIME_LIMIT - (now() - state.startedAt) : C.TIME_LIMIT; }
+
+  function addDrop(i) {
+    if (done() || leftMs() <= 0) return;
+    if (!state.startedAt) state.startedAt = now(); // 最初の1滴から30秒
+    state.drops[i]++;
+    if (navigator.vibrate) { try { navigator.vibrate(8); } catch (e) {} }
+    save(); render();
+  }
+  $('reset').onclick = function () {
+    if (done()) return;
+    state.drops = [0, 0, 0, 0, 0]; save(); render(); // 時間は止まらない
+  };
+  $('submit').onclick = function () { finish(); };
+
+  function finish() {
+    if (done()) return;
+    state.score = C.score(p.rgb, C.mix(state.drops));
+    save();
+    if (navigator.vibrate) { try { navigator.vibrate([30, 40, 60]); } catch (e) {} }
+    render();
+  }
+
+  function verdict(s) {
+    if (s >= 97) return 'そっくり！';
+    if (s >= 90) return 'おしい！';
+    if (s >= 75) return 'いい線いってる';
+    if (s > 0) return 'また明日がんばろう';
+    return '時間切れ';
+  }
+  function hms(ms) {
+    var s = Math.max(0, Math.floor(ms / 1000));
+    return Math.floor(s / 3600) + ':' + ('0' + Math.floor(s / 60) % 60).slice(-2) + ':' + ('0' + s % 60).slice(-2);
+  }
+
+  function render() {
+    var mine = C.mix(state.drops);
+    $('mine').classList.toggle('empty', !mine);
+    $('mine').style.backgroundColor = mine ? C.toHex(mine) : '';
+    C.PAINTS.forEach(function (pt, i) { $('n' + i).textContent = state.drops[i] ? state.drops[i] + '滴' : ''; });
+    $('submit').disabled = !mine || done();
+    app.classList.toggle('done', done());
+    if (done()) {
+      $('pct').textContent = state.score.toFixed(1) + '%';
+      $('verdict').textContent = verdict(state.score);
+      $('recipe').textContent = 'お手本の作り方: ' + C.PAINTS.map(function (pt, i) {
+        return p.recipe[i] ? pt.name + p.recipe[i] : '';
+      }).filter(Boolean).join('・') + '（滴）';
+    }
+    tick();
+  }
+
+  function tick() {
+    if (!done()) {
+      var left = leftMs();
+      $('timefill').style.width = Math.max(0, left / C.TIME_LIMIT * 100) + '%';
+      if (state.startedAt && left <= 0) finish(); // 30秒たったら、その時の色で決定
+    } else {
+      $('next').textContent = 'つぎの色まで ' + hms(C.nextResetMs(key) - now());
+      if (C.nextResetMs(key) - now() <= 0 && !$('newBtn')) {
+        var b = document.createElement('button');
+        b.id = 'newBtn'; b.className = 'primary'; b.textContent = '新しい色へ';
+        b.onclick = function () { location.reload(); };
+        $('result').appendChild(b);
+      }
+    }
+  }
+  setInterval(tick, 100);
+
+  function load() { try { return JSON.parse(localStorage.getItem(STORE)); } catch (e) { return null; } }
+  function save() { try { localStorage.setItem(STORE, JSON.stringify(state)); } catch (e) {} }
+
+  // ---- シェア ----
+  function shareText() {
+    var mine = C.mix(state.drops);
+    var filled = Math.round(state.score / 10);
+    var bar = '';
+    for (var i = 0; i < 10; i++) bar += i < filled ? '🟩' : '⬜';
+    return '今日の色 #' + p.number + ' ' + state.score.toFixed(1) + '%\n' +
+      'お手本' + C.emojiFor(p.rgb) + ' わたし' + (mine ? C.emojiFor(mine) : '⬜') + '\n' + bar + '\n' +
+      location.origin + location.pathname;
+  }
+  function toast(msg) {
+    var t = $('toast'); t.textContent = msg; t.classList.add('show');
+    setTimeout(function () { t.classList.remove('show'); }, 1600);
+  }
+  function copyText(text) {
+    var fallback = function () {
+      var ta = $('shareBox');
+      if (!ta) {
+        ta = document.createElement('textarea'); ta.id = 'shareBox'; ta.readOnly = true; ta.rows = 5;
+        ta.style.cssText = 'width:min(92vw,340px);font:inherit;font-size:14px;border-radius:12px;padding:8px;';
+        $('result').appendChild(ta);
+      }
+      ta.value = text; ta.focus(); ta.select();
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { toast('コピーしました'); }, fallback);
+    } else fallback();
+  }
+  $('share').onclick = function () {
+    var text = shareText();
+    if (navigator.share) {
+      navigator.share({ text: text }).catch(function (e) { if (!e || e.name !== 'AbortError') copyText(text); });
+    } else copyText(text);
+  };
+
+  render();
+  window.__iro = { puzzle: p, state: function () { return state; }, shareText: shareText, tick: tick };
+})();
+</script>
+</body>
+</html>
