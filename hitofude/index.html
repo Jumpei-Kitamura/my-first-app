@@ -346,14 +346,31 @@
     var t = $('toast'); t.textContent = msg; t.classList.add('show');
     setTimeout(function () { t.classList.remove('show'); }, 1600);
   }
+  function copyText(text) {
+    var fallback = function () {
+      // コピーできない環境では、選択済みの文字を出して手でコピーしてもらう
+      var ta = $('shareBox');
+      if (!ta) {
+        ta = document.createElement('textarea'); ta.id = 'shareBox'; ta.readOnly = true; ta.rows = 9;
+        ta.style.cssText = 'width:min(92vw,440px);font:inherit;font-size:14px;border-radius:12px;padding:8px;';
+        $('result').appendChild(ta);
+      }
+      ta.value = text; ta.focus(); ta.select();
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { toast('コピーしました'); }, fallback);
+    } else {
+      fallback();
+    }
+  }
   $('share').onclick = function () {
     var text = shareText();
     if (navigator.share) {
-      navigator.share({ text: text }).catch(function () {});
-    } else if (navigator.clipboard) {
-      navigator.clipboard.writeText(text).then(function () { toast('コピーしました'); }, function () { prompt('コピーしてね', text); });
+      navigator.share({ text: text }).catch(function (e) {
+        if (!e || e.name !== 'AbortError') copyText(text);
+      });
     } else {
-      prompt('コピーしてね', text);
+      copyText(text);
     }
   };
 
