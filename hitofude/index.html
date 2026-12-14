@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#f7f3ec">
+<title>今日の一筆がき</title>
+<meta name="description" content="1日1問、全員おなじ問題。スタートから全部のマスを一度ずつ、一筆でなぞろう。">
+<meta property="og:title" content="今日の一筆がき">
+<meta property="og:description" content="1日1問、全員おなじ問題。スタートから全部のマスを一度ずつ、一筆でなぞろう。">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%E2%9C%8F%EF%B8%8F%3C/text%3E%3C/svg%3E">
+<style>
+  :root {
+    --bg: #f7f3ec;
+    --ink: #2e2a25;
+    --muted: #8a8075;
+    --cell: #e8e0d2;
+    --cell-on: #f6d9c9;
+    --line: #e8583a;
+    --card: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1d1b19;
+      --ink: #f2ede6;
+      --muted: #a49a8e;
+      --cell: #34302b;
+      --cell-on: #5a3a2e;
+      --line: #ff7a57;
+      --card: #2a2724;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%;
+    background: var(--bg); color: var(--ink);
+    font-family: "Hiragino Maru Gothic ProN", "Rounded Mplus 1c", "M PLUS Rounded 1c", system-ui, sans-serif;
+    overscroll-behavior: none;
+    -webkit-user-select: none; user-select: none;
+    -webkit-touch-callout: none;
+  }
+  main {
+    height: 100%; height: 100dvh;
+    display: flex; flex-direction: column; align-items: center;
+    padding: max(14px, env(safe-area-inset-top)) 14px max(14px, env(safe-area-inset-bottom));
+    gap: 10px;
+  }
+  header { text-align: center; }
+  h1 { margin: 0; font-size: 22px; font-weight: 800; letter-spacing: .04em; }
+  .sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
+  .bar {
+    width: min(92vw, 440px); display: flex; align-items: center; justify-content: space-between;
+    font-variant-numeric: tabular-nums;
+  }
+  .timer { font-size: 28px; font-weight: 800; }
+  .count { color: var(--muted); font-size: 15px; }
+  .boardwrap { width: min(92vw, 440px, calc(100dvh - 300px)); min-width: 240px; aspect-ratio: 1; position: relative; }
+  svg#board { width: 100%; height: 100%; touch-action: none; display: block; }
+  .cell { fill: var(--cell); transition: fill .15s; }
+  .cell.on { fill: var(--cell-on); }
+  .hole { fill: none; }
+  #line { fill: none; stroke: var(--line); stroke-width: 30; stroke-linecap: round; stroke-linejoin: round; }
+  #startDot { fill: var(--line); }
+  #startRing { fill: none; stroke: var(--line); stroke-width: 6; transform-box: fill-box; transform-origin: center; animation: pulse 1.4s ease-out infinite; }
+  .playing #startRing { animation: none; opacity: 0; }
+  #head { fill: var(--line); }
+  @keyframes pulse { 0% { transform: scale(.6); opacity: .9; } 100% { transform: scale(1.6); opacity: 0; } }
+  .hint { color: var(--muted); font-size: 13px; text-align: center; min-height: 1.2em; }
+  .controls { display: flex; gap: 12px; }
+  button { font: inherit; cursor: pointer; touch-action: manipulation; }
+  .round {
+    width: 52px; height: 52px; border-radius: 50%; border: 0;
+    background: var(--card); color: var(--ink); font-size: 24px;
+    box-shadow: 0 2px 6px rgba(0,0,0,.12);
+  }
+  .primary {
+    font-size: 18px; font-weight: 800; border: 0; border-radius: 999px;
+    padding: 12px 28px; background: var(--line); color: #fff;
+  }
+  #result { display: none; flex-direction: column; align-items: center; gap: 8px; text-align: center; }
+  .done #result { display: flex; }
+  .done .controls, .done .hint { display: none; }
+  .big { font-size: 20px; font-weight: 800; }
+  .next { color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; }
+  #toast {
+    position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
+    background: var(--ink); color: var(--bg); padding: 8px 16px; border-radius: 999px;
+    font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none;
+  }
+  #toast.show { opacity: 1; }
+  .pop { animation: pop .5s ease-out; }
+  @keyframes pop { 0% { transform: scale(1); } 40% { transform: scale(1.04); } 100% { transform: scale(1); } }
+</style>
+</head>
+<body>
+<main id="app">
+  <header>
+    <h1>今日の一筆がき</h1>
+    <div class="sub" id="sub"></div>
+  </header>
+  <div class="bar">
+    <div class="timer" id="timer">0:00</div>
+    <div class="count" id="count"></div>
+  </div>
+  <div class="boardwrap" id="wrap">
+    <svg id="board" xmlns="http://www.w3.org/2000/svg" aria-label="一筆がきの盤面"></svg>
+  </div>
+  <div class="hint" id="hint">● から全部のマスを1回ずつなぞろう</div>
+  <div class="controls">
+    <button class="round" id="undo" aria-label="1つ戻る">↶</button>
+    <button class="round" id="reset" aria-label="やり直し">↺</button>
+  </div>
+  <section id="result">
+    <div class="big" id="clearText"></div>
+    <button class="primary" id="share">結果をシェア</button>
+    <div class="next" id="next"></div>
+  </section>
+</main>
+<div id="toast"></div>
+<script src="puzzle.js"></script>
+<script>
+(function () {
+  'use strict';
+  var H = window.Hitofude;
+  var S = 100;               // 1マスの大きさ（SVG座標）
+  var NS = 'http://www.w3.org/2000/svg';
+  var now = function () { return Date.now(); };
+
+  var key = H.jstDateKey(now());
+  var p = H.puzzleFor(key);
+  var STORE = 'hitofude:' + key;
+  var inBoard = {};
+  p.cells.forEach(function (c) { inBoard[c] = true; });
+
+  var state = load() || { route: [p.start], startedAt: 0, solvedMs: 0 };
+  if (state.route[0] !== p.start) state.route = [p.start];
+
+  var $ = function (id) { return document.getElementById(id); };
+  var app = $('app'), svg = $('board');
+
+  var d = new Date(Date.parse(key));
+  $('sub').textContent = '#' + p.number + '　' + (d.getUTCMonth() + 1) + '月' + d.getUTCDate() + '日';
+
+  // ---- 盤面を描く ----
+  svg.setAttribute('viewBox', '0 0 ' + (p.w * S) + ' ' + (p.h * S));
+  var cellEls = {};
+  for (var c = 0; c < p.w * p.h; c++) {
+    if (!inBoard[c]) continue;
+    var r = document.createElementNS(NS, 'rect');
+    r.setAttribute('x', (c % p.w) * S + 5); r.setAttribute('y', ((c / p.w) | 0) * S + 5);
+    r.setAttribute('width', S - 10); r.setAttribute('height', S - 10); r.setAttribute('rx', 18);
+    r.setAttribute('class', 'cell');
+    svg.appendChild(r); cellEls[c] = r;
+  }
+  var line = document.createElementNS(NS, 'polyline'); line.id = 'line'; svg.appendChild(line);
+  var sc = center(p.start);
+  var ring = circle(sc, 26, 'startRing'); svg.appendChild(ring);
+  svg.appendChild(circle(sc, 20, 'startDot'));
+  var head = circle(sc, 14, 'head'); svg.appendChild(head);
+
+  function circle(pt, r, id) {
+    var e = document.createElementNS(NS, 'circle');
+    e.setAttribute('cx', pt[0]); e.setAttribute('cy', pt[1]); e.setAttribute('r', r); e.id = id;
+    return e;
+  }
+  function center(c) { return [(c % p.w) * S + S / 2, ((c / p.w) | 0) * S + S / 2]; }
+
+  // 何番目に通ったかで色を変える（シェアの絵文字と同じ並び）
+  var EMOJI = ['🟥', '🟧', '🟨', '🟩', '🟦', '🟪'];
+  var HUES = [4, 28, 48, 130, 210, 275];
+  function bucket(i) { return Math.min(EMOJI.length - 1, Math.floor(i * EMOJI.length / p.cells.length)); }
+
+  function render() {
+    var route = state.route, onSet = {};
+    route.forEach(function (c) { onSet[c] = true; });
+    var done = !!state.solvedMs;
+    for (var k in cellEls) {
+      var el = cellEls[k];
+      el.classList.toggle('on', !!onSet[k]);
+      el.style.fill = done ? 'hsl(' + HUES[bucket(route.indexOf(+k))] + ' 75% 62%)' : '';
+    }
+    line.setAttribute('points', route.map(function (c) { return center(c).join(','); }).join(' '));
+    var h = center(route[route.length - 1]);
+    head.setAttribute('cx', h[0]); head.setAttribute('cy', h[1]);
+    head.style.display = route.length > 1 && !done ? '' : 'none';
+    $('count').textContent = route.length + ' / ' + p.cells.length;
+    app.classList.toggle('playing', route.length > 1 || done);
+    app.classList.toggle('done', done);
+    if (done) showResult();
+    tick();
+  }
+
+  // ---- タイマー ----
+  function fmt(ms) {
+    var s = Math.floor(ms / 1000);
+    return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2);
+  }
+  function hms(ms) {
+    var s = Math.max(0, Math.floor(ms / 1000));
+    var h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
+    return h + ':' + ('0' + m).slice(-2) + ':' + ('0' + (s % 60)).slice(-2);
+  }
+  function tick() {
+    var ms = state.solvedMs || (state.startedAt ? now() - state.startedAt : 0);
+    $('timer').textContent = fmt(ms);
+    if (state.solvedMs) {
+      var left = H.nextResetMs(Date.parse(key) + 3 * 3600e3) - now(); // その日の日本時間の昼から見た次の0時
+      $('next').textContent = left > 0 ? 'つぎの問題まで ' + hms(left) : '';
+      if (left <= 0 && !$('newBtn')) {
+        var b = document.createElement('button');
+        b.id = 'newBtn'; b.className = 'primary'; b.textContent = '新しい問題へ';
+        b.onclick = function () { location.reload(); };
+        $('result').appendChild(b);
+      }
+    }
+  }
+  setInterval(tick, 250);
+
+  // ---- 保存 ----
+  function load() {
+    try { return JSON.parse(localStorage.getItem(STORE)); } catch (e) { return null; }
+  }
+  function save() {
+    try { localStorage.setItem(STORE, JSON.stringify(state)); } catch (e) {}
+  }
+
+  // ---- なぞる操作 ----
+  function free(c) { return inBoard[c] && state.route.indexOf(c) < 0; }
+  function last() { return state.route[state.route.length - 1]; }
+
+  function extend(c) {
+    if (state.solvedMs) return false;
+    if (!free(c) || !H.adjacent(last(), c)) return false;
+    if (!state.startedAt) state.startedAt = now();
+    state.route.push(c);
+    if (H.isSolved(p, state.route)) solve();
+    return true;
+  }
+  function back() {
+    if (state.solvedMs || state.route.length < 2) return false;
+    state.route.pop(); return true;
+  }
+
+  // 指の位置（マス単位）
+  function toGrid(ev) {
+    var b = svg.getBoundingClientRect();
+    return [(ev.clientX - b.left) / b.width * p.w, (ev.clientY - b.top) / b.height * p.h];
+  }
+  // その位置のマス（マスの内側 80% に入ったときだけ反応）
+  function cellAtXY(x, y) {
+    var cx = Math.floor(x), cy = Math.floor(y);
+    if (cx < 0 || cy < 0 || cx >= p.w || cy >= p.h) return -1;
+    if (Math.abs(x - cx - .5) > .4 || Math.abs(y - cy - .5) > .4) return -1;
+    var c = cy * p.w + cx;
+    return inBoard[c] ? c : -1;
+  }
+  // 速くなぞって飛ばしたマスも、1マスずつ順に足す
+  function moveToward(t) {
+    var changed = false;
+    for (var guard = 0; guard < p.w + p.h; guard++) {
+      var l = last();
+      if (l === t) break;
+      if (state.route.length > 1 && state.route[state.route.length - 2] === t) { back(); changed = true; break; }
+      var dx = (t % p.w) - (l % p.w), dy = ((t / p.w) | 0) - ((l / p.w) | 0);
+      var steps = [];
+      var sx = dx ? l + Math.sign(dx) : -1, sy = dy ? l + Math.sign(dy) * p.w : -1;
+      if (Math.abs(dx) >= Math.abs(dy)) steps = [sx, sy]; else steps = [sy, sx];
+      var moved = false;
+      for (var i = 0; i < steps.length; i++) {
+        if (steps[i] >= 0 && extend(steps[i])) { moved = true; changed = true; break; }
+      }
+      if (!moved) break;
+    }
+    return changed;
+  }
+
+  var dragging = false, lastPt = null;
+  svg.addEventListener('pointerdown', function (ev) {
+    if (state.solvedMs) return;
+    var pt = toGrid(ev), c = cellAtXY(pt[0], pt[1]);
+    if (c < 0) return;
+    var idx = state.route.indexOf(c);
+    if (idx >= 0) {
+      state.route.length = idx + 1; // 通ったマスを押すと、そこまで戻る
+    } else {
+      moveToward(c);
+    }
+    dragging = true; lastPt = pt;
+    try { svg.setPointerCapture(ev.pointerId); } catch (e) {}
+    save(); render();
+    ev.preventDefault();
+  });
+  svg.addEventListener('pointermove', function (ev) {
+    if (!dragging) return;
+    var pt = toGrid(ev), changed = false;
+    // 前の位置から今の位置まで細かくたどる（指が速くてもマスを飛ばさない）
+    var dist = Math.hypot(pt[0] - lastPt[0], pt[1] - lastPt[1]);
+    var n = Math.max(1, Math.ceil(dist / 0.15));
+    for (var i = 1; i <= n; i++) {
+      var x = lastPt[0] + (pt[0] - lastPt[0]) * i / n, y = lastPt[1] + (pt[1] - lastPt[1]) * i / n;
+      var c = cellAtXY(x, y);
+      if (c >= 0 && moveToward(c)) changed = true;
+      if (state.solvedMs) break;
+    }
+    lastPt = pt;
+    if (changed) { save(); render(); }
+  });
+  function up() { dragging = false; }
+  svg.addEventListener('pointerup', up);
+  svg.addEventListener('pointercancel', up);
+
+  $('undo').onclick = function () { if (back()) { save(); render(); } };
+  $('reset').onclick = function () {
+    if (state.solvedMs) return;
+    state.route = [p.start]; save(); render();
+  };
+
+  // ---- クリア ----
+  function solve() {
+    state.solvedMs = Math.max(1000, now() - state.startedAt);
+    dragging = false;
+    save();
+    if (navigator.vibrate) { try { navigator.vibrate([30, 40, 60]); } catch (e) {} }
+    $('wrap').classList.add('pop');
+  }
+  function showResult() {
+    $('clearText').textContent = 'クリア！ ' + fmt(state.solvedMs);
+  }
+
+  function shareText() {
+    var rows = [];
+    for (var y = 0; y < p.h; y++) {
+      var row = '';
+      for (var x = 0; x < p.w; x++) {
+        var c = y * p.w + x;
+        row += inBoard[c] ? EMOJI[bucket(state.route.indexOf(c))] : '⬛';
+      }
+      rows.push(row);
+    }
+    var url = location.origin + location.pathname;
+    return '今日の一筆がき #' + p.number + ' ⏱' + fmt(state.solvedMs) + '\n' + rows.join('\n') + '\n' + url;
+  }
+  function toast(msg) {
+    var t = $('toast'); t.textContent = msg; t.classList.add('show');
+    setTimeout(function () { t.classList.remove('show'); }, 1600);
+  }
+  $('share').onclick = function () {
+    var text = shareText();
+    if (navigator.share) {
+      navigator.share({ text: text }).catch(function () {});
+    } else if (navigator.clipboard) {
+      navigator.clipboard.writeText(text).then(function () { toast('コピーしました'); }, function () { prompt('コピーしてね', text); });
+    } else {
+      prompt('コピーしてね', text);
+    }
+  };
+
+  render();
+  window.__hitofude = { puzzle: p, state: function () { return state; }, shareText: shareText };
+})();
+</script>
+</body>
+</html>
