@@ -30,8 +30,19 @@ window.Game = (() => {
   const SPAWN_WEIGHTS = [45, 32, 18, 5, 0, 0];
   const MORPH_MS = 1000; // 合体の変身にかける時間。どの段階でも同じ1秒（ゲーム内時間）。この間は続けて合体しない
   const MORPH_GROW_MS = 300;       // 合体の最初に、できあがる大きさまで当たり判定を広げて場所を確保する時間
-  const MERGE_POINTS = [0, 1, 3, 6, 10, 15]; // 段階nが生まれたときの点（index = 生まれた段階-1）
-  const FINAL_BONUS = 50;                    // 段階6どうしが消えたときのボーナス
+  // ---- 点数 ----
+  // 段階nが生まれたときの点（index = 生まれた段階-1）。段階が1つ上がるごとに材料は2倍要るので、
+  // 点は2倍より大きく増やす（材料1個あたりの点が、上の段階ほど増える）。大きいブロックは場所をとって
+  // 危ないので、その危なさに見合うごほうびにする。前は [0, 1, 3, 6, 10, 15] で、上の段階ほど材料あたりの点が減っていた
+  const MERGE_POINTS = [0, 1, 3, 8, 20, 50];
+  const FINAL_BONUS = 150;                   // 段階6どうしが消えたときのボーナス（前は50）
+  // 連鎖: 合体でできたばかりのブロックが、変身を終えてすぐ（CHAIN_WINDOW_MS 以内）に、もとからあった同じ段階と
+  // くっつくと連鎖。2連鎖は合体の点が1.5倍、3連鎖は2倍、4連鎖は2.5倍…。並べ方の工夫に点がつくようにする。
+  // （試しに2倍・3倍にしたら、適当に落としても連鎖がよく起き、点の半分が連鎖になって運の差が大きすぎた）
+  // 変身が終わったあとに落としたブロックとの合体は連鎖に数えない（ただ速く落とすだけでは取れない）
+  const CHAIN_WINDOW_MS = 700;
+  const CHAIN_MAX = 5;
+  const chainRate = chain => 1 + 0.5 * (chain - 1);
 
   // ---- ぷるぷる（見た目だけの伸び縮み。当たり判定は丸のまま） ----
   // 強さ: 0=なし / 1=よわめ / 2.2=つよめ。ホームで切り替えて localStorage に保存する
@@ -53,8 +64,8 @@ window.Game = (() => {
   // そばで普通のブロックが合体するとはじけて消える。お邪魔どうし（同じレベル）がくっつくと1つ大きくなる。
   // 大きさは段階と同じ（レベル n = 段階 n の大きさ）。
   // 消したときの点 = お邪魔の大きさの点（OJAMA_SIZE_POINTS）× 消した合体のブロックの段階（1〜6）
-  // 例: 段階4の大きさのお邪魔を段階1どうしの合体で消す → 2×1 = 2点、段階5どうしで消す → 2×5 = 10点
-  //     段階6の大きさのお邪魔を段階5どうしで消す → 8×5 = 40点
+  // 例: 段階4の大きさのお邪魔を段階1どうしの合体で消す → 5×1 = 5点、段階5どうしで消す → 5×5 = 25点
+  //     段階6の大きさのお邪魔を段階5どうしで消す → 20×5 = 100点（合体の点が増えたので、前の [2,4,8] から2.5倍にして、点全体に占める割合を保つ）
   const OJAMA_COLOR = '#5b5b66';
   const OJAMA_START_LEVEL = 4;   // 段階4の大きさで降ってくる
   const OJAMA_FIRST_MS = 8000;           // ゲーム開始から最初に降るまで（ゲーム内時間）
@@ -62,7 +73,7 @@ window.Game = (() => {
   const OJAMA_WARN_MS = 1000;
   const OJAMA_MAX = 4;                   // 同時にいられる数
   const OJAMA_POP_MARGIN = 14;           // 合体した場所からこの距離（ふち同士）までのお邪魔は消える
-  const OJAMA_SIZE_POINTS = [0, 0, 0, 2, 4, 8]; // お邪魔の大きさ（レベル1〜6）ごとの点。1つ大きいと2倍（面積もほぼ2倍）
+  const OJAMA_SIZE_POINTS = [0, 0, 0, 5, 10, 20]; // お邪魔の大きさ（レベル1〜6）ごとの点。1つ大きいと2倍（面積もほぼ2倍）
   const ojamaPoints = (level, byStage) => OJAMA_SIZE_POINTS[level - 1] * byStage;
 
   // ---- DOM ----
@@ -243,14 +254,16 @@ window.Game = (() => {
 
   // ---- 状態 ----
   // simTime はゲーム内の時計。物理を進めた分だけ進むので、ボス画面やバックグラウンド中は止まる
-  let engine, pieces, score, aimX, current, next, lastDropAt, pendingMerges, simTime, effects, flashUntil;
+  let engine, pieces, score, scoreLog, aimX, current, next, lastDropAt, pendingMerges, simTime, effects, flashUntil;
   let nextOjamaAt = Infinity, ojamaWarn = null; // 次のお邪魔が降る時刻（ゲーム内時間）と、予告中のお邪魔
   let state = 'stopped'; // stopped / playing / boss / over
   let culprit = null; // ゲームオーバーの原因になったピース（赤く囲んで見せる）
   let session = 0;       // start/stop ごとに増やし、古い非同期処理を無効にする
   let images = { boss: [] };
   let hintShown = !localStorage.getItem('gattai-hint-done-v2');
-  let best = Number(localStorage.getItem('gattai-best') || 0);
+  // 配点を変えたので、ベストは新しい記録として数え直す（前の配点のベストは 'gattai-best' に残る）
+  const BEST_KEY = 'gattai-best-v2';
+  let best = Number(localStorage.getItem(BEST_KEY) || 0);
   let bestAtStart = best;
   bestEl.textContent = best;
 
@@ -318,6 +331,7 @@ window.Game = (() => {
     ojamaWarn = null;
     culprit = null;
     score = 0;
+    scoreLog = [];
     bestAtStart = best;
     aimX = W / 2;
     current = randomSpawn();
@@ -342,6 +356,8 @@ window.Game = (() => {
     body.merging = false;
     body.popAt = -Infinity;
     body.lastVel = { x: 0, y: 0 };
+    body.chain = 0;          // 合体でできたブロックなら、そのときの連鎖の数
+    body.readyAt = Infinity; // 合体でできたブロックが変身を終えた時刻（ゲーム内時間）
     // 網目の外周は、ふちどりまで含めた絵がすべて入る大きさにする。網目は12角形なので、辺のまん中（半径の cos15° 倍）でも入るように
     SoftBody.attach(body, ((sh ? sh.ext : r) + r * 0.12 + 1) / 0.98 / Math.cos(Math.PI / 12));
     Composite.add(engine.world, body);
@@ -390,11 +406,14 @@ window.Game = (() => {
         Body.setVelocity(p, { x: 0, y: -1 });
         continue;
       }
+      const chain = chainOf(a, b);
       popOjamaNear(x, y, STAGES[Math.min(stage, MAX_STAGE - 1)].r, now, a, b, stage);
       if (stage === MAX_STAGE) {
+        const pts = Math.round(FINAL_BONUS * chainRate(chain));
         addBurst(x, y, mergeGlow(stage, false), 40, now);
-        addText(x, y, '+' + FINAL_BONUS, now, 28);
-        updateScore(FINAL_BONUS);
+        if (chain > 1) addText(x, y - 34, chain + 'れんさ！', now, 22);
+        addText(x, y, '+' + pts, now, 28);
+        updateScore(pts, 'final', chain);
         Sfx.final();
         startBossEvent(now);
         break; // 残りの合体はボス戦のあとで
@@ -403,13 +422,27 @@ window.Game = (() => {
       const p = createPiece(makeSpec(stage + 1), x, y);
       startMorph(p, a, b, { color: mergeGlow(stage + 1, false), n: 10 + stage * 3, sfx: () => Sfx.merge(stage + 1) }, white);
       Body.setVelocity(p, { x: 0, y: -1 });
-      const pts = MERGE_POINTS[stage];
-      updateScore(pts);
-      addText(x, y - STAGES[stage].r, '+' + pts, now, 14 + stage * 2);
+      p.chain = chain;
+      const pts = Math.round(MERGE_POINTS[stage] * chainRate(chain));
+      updateScore(pts, 'merge' + (stage + 1), chain);
+      if (chain > 1) addText(x, y - STAGES[stage].r - 22 - stage * 2, chain + 'れんさ！', now, 16 + chain * 2 + stage * 2);
+      addText(x, y - STAGES[stage].r, '+' + pts, now, 14 + stage * 2 + Math.min(pts, 120) / 12); // 点が大きいほど大きな字
       Sfx.morph();
     }
     pendingMerges = pendingMerges.filter(([a, b]) => pieces.has(a) && pieces.has(b));
     if (state === 'playing') pendingMerges = [];
+  }
+
+  // この合体が何連鎖めか。a, b のどちらかが「合体でできて、変身を終えたばかり」で、
+  // もう片方がそれより前からあったなら、そのブロックの連鎖＋1。そうでなければ1
+  function chainOf(a, b) {
+    let c = 1;
+    for (const [x, y] of [[a, b], [b, a]]) {
+      if (!x.chain || simTime - x.readyAt > CHAIN_WINDOW_MS) continue;
+      if (y.bornAt >= x.readyAt) continue; // 変身が終わってから落としたブロック
+      c = Math.max(c, Math.min(CHAIN_MAX, x.chain + 1));
+    }
+    return c;
   }
 
   // ---- 合体の変身 ----
@@ -455,6 +488,7 @@ window.Game = (() => {
       m.t = t;
       if (t >= 1) {
         p.morph = null;
+        p.readyAt = simTime;
         p.popAt = performance.now();
         SoftBody.kick(p, (ux, uy, w) => [ux * w * 2.2 * jellyPower(), uy * w * 2.2 * jellyPower()]); // 変身完了でぽよん
         finishMorphFx(p, m);
@@ -601,7 +635,7 @@ window.Game = (() => {
       addBurst(o.position.x, o.position.y, OJAMA_COLOR, 18 + o.stage * 3, now);
       addSpark(o.position.x, o.position.y, '#ffd23f', now, STAGES[o.stage - 1].r, takeWhite(now));
       const pts = ojamaPoints(o.stage, byStage);
-      updateScore(pts);
+      updateScore(pts, 'ojama');
       addText(o.position.x, o.position.y - 10, 'バイバイ！', now, 14 + o.stage);
       addText(o.position.x, o.position.y + 14 + o.stage, '+' + pts, now, 16 + Math.min(pts, 48) / 3); // 点が大きいほど大きな字
       Sfx.ojamaPop();
@@ -644,13 +678,14 @@ window.Game = (() => {
     effects.push({ kind: 'text', x, y, text, born: now, life: 800, size });
   }
 
-  function updateScore(add) {
+  function updateScore(add, kind = 'other', chain = 1) {
     score += add;
+    if (add) scoreLog.push({ kind, pts: add, chain, t: simTime });
     scoreEl.textContent = score;
     if (score > best) {
       best = score;
       bestEl.textContent = best;
-      localStorage.setItem('gattai-best', best);
+      localStorage.setItem(BEST_KEY, best);
     }
   }
 
@@ -667,7 +702,7 @@ window.Game = (() => {
     state = 'playing';
     // ボスに与えたダメージ分のボーナス
     if (res && res.bonus > 0) {
-      updateScore(res.bonus);
+      updateScore(res.bonus, 'boss');
       addText(W / 2, H / 2, 'ボーナス +' + res.bonus, performance.now(), 26);
       Sfx.final();
     }
@@ -1306,6 +1341,7 @@ window.Game = (() => {
   window.__gattai = {
     get state() { return state; },
     get score() { return score; },
+    get scoreLog() { return scoreLog.slice(); },
     get simTime() { return simTime; },
     get pieces() { return [...pieces].map(p => ({ stage: p.stage, ojama: p.ojama, x: p.position.x, y: p.position.y, photo: !!p.img, verts: p.vertices.length, angle: p.angle, jelly: p.mesh.size, meshOn: p.mesh.active, over: p.overSince !== null, top: p.bounds.min.y })); },
     spawn: (stage, x, y) => createPiece(makeSpec(stage), x, y),
