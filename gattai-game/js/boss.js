@@ -8,7 +8,7 @@ window.BossBattle = (() => {
   const FLOOR = 372;            // 地面の高さ
   const TIME_LIMIT = 45000;     // これをすぎると必殺技
   const SPECIAL_AT = 20;        // ボスの体力がこれを切ると必殺技
-  const MAX_BONUS = 100;
+  const MAX_BONUS = 300; // 合体の点を増やしたので、前の100から3倍にして重みを保つ
   const LINES = [
     '本気を出す時が来たようだな…',
     'ここまでよくがんばった。だが…',
@@ -177,7 +177,7 @@ window.BossBattle = (() => {
 
   function finish() {
     const damage = 100 - Math.max(0, s.boss.hp);
-    const bonus = Math.min(MAX_BONUS, Math.round(damage * 1.25));
+    const bonus = Math.min(MAX_BONUS, Math.round(damage * 3.75));
     const res = { bonus };
     const r = resolveFn;
     stop();
@@ -383,7 +383,7 @@ window.BossBattle = (() => {
     if (s.phase === 'result') return;
     setPhase('result');
     const damage = 100 - Math.max(0, s.boss.hp);
-    const bonus = Math.min(MAX_BONUS, Math.round(damage * 1.25));
+    const bonus = Math.min(MAX_BONUS, Math.round(damage * 3.75));
     resultMsg.textContent = msg;
     bonusEl.textContent = bonus > 0 ? `ボスに ${damage} ダメージ！ ボーナス +${bonus}点` : 'ボスにダメージを与えられなかった';
     resultEl.hidden = false;
