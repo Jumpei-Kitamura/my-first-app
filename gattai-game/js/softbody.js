@@ -44,8 +44,9 @@ window.SoftBody = (() => {
       return;
     }
     const { o, v, R } = m;
-    const soft = 1.3 - body.stage * 0.1;               // 小さい段階ほどよく揺れる（大きくても十分揺れる）
-    const K = 0.1 + (6 - body.stage) * 0.012;          // 小さい段階ほど速く揺れる
+    const st = Math.min(body.stage, 6);                // 段階6より大きいお邪魔は段階6と同じ揺れ方
+    const soft = 1.3 - st * 0.1;               // 小さい段階ほどよく揺れる（大きくても十分揺れる）
+    const K = 0.1 + (6 - st) * 0.012;          // 小さい段階ほど速く揺れる
     const D = 0.065 / Math.sqrt(power);                 // 強いほど長く揺れる
     const G = 1.4 * power * soft;                     // 慣性で遅れる量
     const amag = Math.hypot(ax, ay);
