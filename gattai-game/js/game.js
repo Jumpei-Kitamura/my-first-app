@@ -26,6 +26,12 @@ window.Game = (() => {
     { r: 112, color: '#d4a000' }, // きん
   ];
   const MAX_STAGE = STAGES.length;           // 6
+  // お邪魔ブロックは段階6より上にも何回でも合体する。段階7からは1段階ごとに少しずつ大きくして、
+  // 壁のあいだに収まる大きさ（OJAMA_R_MAX）で止める。そのあとは大きさはそのままで、合体だけ続く
+  const OJAMA_GROW = 1.07;
+  const OJAMA_R_MAX = 128; // 切り抜き写真が細長くても（中心から最大1.3倍）幅336の箱に入る大きさ
+  const sizeOf = stage => (stage <= MAX_STAGE ? STAGES[stage - 1].r
+    : Math.min(OJAMA_R_MAX, STAGES[MAX_STAGE - 1].r * Math.pow(OJAMA_GROW, stage - MAX_STAGE)));
   // 落とすブロックの出やすさ（%）。小さいほど出やすく、段階5・6は落ちてこない（合体でだけできる）
   const SPAWN_WEIGHTS = [45, 32, 18, 5, 0, 0];
   const MORPH_MS = 1000; // 合体の変身にかける時間。どの段階でも同じ1秒（ゲーム内時間）。この間は続けて合体しない
@@ -61,7 +67,7 @@ window.Game = (() => {
 
   // ---- お邪魔ブロック（顔はラスボスの写真） ----
   // ときどきランダムな位置に上から降る（OJAMA_WARN_MS 前に「！」で予告）。
-  // そばで普通のブロックが合体するとはじけて消える。お邪魔どうし（同じレベル）がくっつくと1つ大きくなる。
+  // そばで普通のブロックが合体するとはじけて消える。お邪魔どうし（同じレベル）がくっつくと1つ大きくなる（上限なし）。
   // 大きさは段階と同じ（レベル n = 段階 n の大きさ）。
   // 消したときの点 = お邪魔の大きさの点（OJAMA_SIZE_POINTS）× 消した合体のブロックの段階（1〜6）
   // 例: 段階4の大きさのお邪魔を段階1どうしの合体で消す → 5×1 = 5点、段階5どうしで消す → 5×5 = 25点
@@ -74,7 +80,10 @@ window.Game = (() => {
   const OJAMA_MAX = 4;                   // 同時にいられる数
   const OJAMA_POP_MARGIN = 14;           // 合体した場所からこの距離（ふち同士）までのお邪魔は消える
   const OJAMA_SIZE_POINTS = [0, 0, 0, 5, 10, 20]; // お邪魔の大きさ（レベル1〜6）ごとの点。1つ大きいと2倍（面積もほぼ2倍）
-  const ojamaPoints = (level, byStage) => OJAMA_SIZE_POINTS[level - 1] * byStage;
+  // レベル7より上も1つごとに2倍（40, 80, …）。降ってきたお邪魔1個あたり5点のまま、何個ぶんがくっついたかで数える
+  const ojamaSizePoints = level => (level <= MAX_STAGE ? OJAMA_SIZE_POINTS[level - 1]
+    : OJAMA_SIZE_POINTS[MAX_STAGE - 1] * Math.pow(2, level - MAX_STAGE));
+  const ojamaPoints = (level, byStage) => ojamaSizePoints(level) * byStage;
 
   // ---- DOM ----
   const canvas = document.getElementById('game');
@@ -158,7 +167,7 @@ window.Game = (() => {
     if (!byStage) shapes.set(img, (byStage = new Map()));
     let sh = byStage.get(stage);
     if (sh) return sh;
-    const { r } = STAGES[stage - 1];
+    const r = sizeOf(stage);
     const h = img.hull;
     let a2 = 0, cx = 0, cy = 0; // 面積の重心（Matter の物体の中心と同じ）
     h.forEach(([x0, y0], i) => {
@@ -202,7 +211,7 @@ window.Game = (() => {
 
   // 切り抜き写真: 形にそって段階色のふちどり（シール風）
   function cutSprite(img, stage, sh, ojama) {
-    const { r } = STAGES[stage - 1];
+    const r = sizeOf(stage);
     const color = edgeColor(stage, ojama);
     const px = scale * dpr;
     const lw = Math.max(2, r * 0.09) * px, pad = lw + 2;
@@ -228,7 +237,7 @@ window.Game = (() => {
 
   // 切り抜きがない（古い）写真: 丸く切り抜き＋段階色の縁
   function roundSprite(img, stage, ojama) {
-    const { r } = STAGES[stage - 1];
+    const r = sizeOf(stage);
     const color = edgeColor(stage, ojama);
     const px = Math.ceil(r * 2 * scale * dpr);
     const c = document.createElement('canvas');
@@ -343,7 +352,7 @@ window.Game = (() => {
   }
 
   function createPiece(spec, x, y) {
-    const { r } = STAGES[spec.stage - 1];
+    const r = sizeOf(spec.stage);
     const opts = { restitution: 0.15, friction: 0.3, density: 0.001 };
     const sh = shapeFor(spec.img, spec.stage);
     // 切り抜き写真は輪郭の凸多角形で転がる。重心が中心になるよう作ってあるので見た目とずれない
@@ -376,7 +385,6 @@ window.Game = (() => {
       // 将来ポリゴン（複数パーツ）になっても親のピースを見る
       const a = pair.bodyA.parent, b = pair.bodyB.parent;
       if (!a.stage || !b.stage || a.stage !== b.stage || a.ojama !== b.ojama) continue;
-      if (a.ojama && a.stage === MAX_STAGE) continue; // お邪魔はいちばん大きくなったらそれ以上くっつかない
       if (a.merging || b.merging) continue;
       if (a.morph || b.morph) continue; // 変身中は続けて合体しない
       a.merging = b.merging = true;
@@ -392,15 +400,15 @@ window.Game = (() => {
       if (!pieces.has(a) || !pieces.has(b)) continue;
       const stage = a.stage;
       const white = takeWhite(now);
-      if (a.ojama) addRing(cp.x, cp.y, OJAMA_COLOR, now, STAGES[stage - 1].r * 0.6); // お邪魔が大きくなるのは困ること: 控えめに
-      else if (stage < MAX_STAGE) addSpark(cp.x, cp.y, mergeGlow(stage + 1, false), now, STAGES[stage].r, white);
+      if (a.ojama) addRing(cp.x, cp.y, OJAMA_COLOR, now, sizeOf(stage) * 0.6); // お邪魔が大きくなるのは困ること: 控えめに
+      else if (stage < MAX_STAGE) addSpark(cp.x, cp.y, mergeGlow(stage + 1, false), now, sizeOf(stage + 1), white);
       const x = (a.position.x + b.position.x) / 2;
       const y = (a.position.y + b.position.y) / 2;
       removePiece(a);
       removePiece(b);
       if (a.ojama) {
         // お邪魔どうし: 1つ大きくなるだけ（得点なし）
-        shockJelly(x, y, STAGES[stage].r * 3.5);
+        shockJelly(x, y, sizeOf(stage + 1) * 3.5);
         const p = createPiece(makeOjamaSpec(stage + 1), x, y);
         startMorph(p, a, b, { color: OJAMA_COLOR, n: 8 + stage * 2, sfx: () => Sfx.ojamaGrow() }, false);
         Body.setVelocity(p, { x: 0, y: -1 });
@@ -418,15 +426,15 @@ window.Game = (() => {
         startBossEvent(now);
         break; // 残りの合体はボス戦のあとで
       }
-      shockJelly(x, y, STAGES[stage].r * 3.5);
+      shockJelly(x, y, sizeOf(stage + 1) * 3.5);
       const p = createPiece(makeSpec(stage + 1), x, y);
       startMorph(p, a, b, { color: mergeGlow(stage + 1, false), n: 10 + stage * 3, sfx: () => Sfx.merge(stage + 1) }, white);
       Body.setVelocity(p, { x: 0, y: -1 });
       p.chain = chain;
       const pts = Math.round(MERGE_POINTS[stage] * chainRate(chain));
       updateScore(pts, 'merge' + (stage + 1), chain);
-      if (chain > 1) addText(x, y - STAGES[stage].r - 22 - stage * 2, chain + 'れんさ！', now, 16 + chain * 2 + stage * 2);
-      addText(x, y - STAGES[stage].r, '+' + pts, now, 14 + stage * 2 + Math.min(pts, 120) / 12); // 点が大きいほど大きな字
+      if (chain > 1) addText(x, y - sizeOf(stage + 1) - 22 - stage * 2, chain + 'れんさ！', now, 16 + chain * 2 + stage * 2);
+      addText(x, y - sizeOf(stage + 1), '+' + pts, now, 14 + stage * 2 + Math.min(pts, 120) / 12); // 点が大きいほど大きな字
       Sfx.morph();
     }
     pendingMerges = pendingMerges.filter(([a, b]) => pieces.has(a) && pieces.has(b));
@@ -466,7 +474,7 @@ window.Game = (() => {
   const mergeGlow = (stage, ojama) => (ojama ? '#c9c9d6' : easy() ? STAGES[stage - 1].color : '#ffffff');
   // white: ふれた瞬間に元の2つを白くピカッとさせてよいか（回数制限）
   function startMorph(p, a, b, done, white) {
-    const f0 = STAGES[a.stage - 1].r / STAGES[p.stage - 1].r; // 元の大きさから始める
+    const f0 = sizeOf(a.stage) / sizeOf(p.stage); // 元の大きさから始める
     Body.scale(p, f0, f0);
     const ghost = q => ({ spec: { stage: q.stage, img: q.img, ojama: q.ojama }, x: q.position.x, y: q.position.y, angle: q.angle });
     p.morph = {
@@ -500,7 +508,7 @@ window.Game = (() => {
   // 完成の瞬間: 白くピカッ（回数制限あり）、後ろに大きな光、衝撃の輪、粒
   function finishMorphFx(p, m) {
     const tn = performance.now();
-    const { x, y } = p.position, r = STAGES[p.stage - 1].r;
+    const { x, y } = p.position, r = sizeOf(p.stage);
     if (p.ojama) { addBurst(x, y, m.done.color, m.done.n, tn); return; } // お邪魔は控えめ
     if (takeWhite(tn)) p.flashAt = tn;
     addBurst(x, y, m.done.color, Math.round(m.done.n * 1.6), tn);
@@ -533,14 +541,14 @@ window.Game = (() => {
       // 形にそって白く光らせる（ピカッ。回数制限で出さないこともある）
       if (m.white) for (const g of m.from) {
         const x = g.x + (cx - g.x) * e, y = g.y + (cy - g.y) * e;
-        const gr = STAGES[g.spec.stage - 1].r * 1.3;
+        const gr = sizeOf(g.spec.stage) * 1.3;
         tint(layerBox(x, y, gr), lg => drawPiece(lg, g.spec, x, y, g.angle, 1, 1 - 0.2 * e, 1, 1, false), '#fff', (1 - m.g) * 0.85);
       }
     }
     // 境目の高さ（論理座標）。場所の確保が終わってから、形の下端→上端へ一定の速さで動く
     const gf = Math.min(0.9, MORPH_GROW_MS / m.dur);
     const u = Math.max(0, (m.t - gf) / (1 - gf));
-    const soft = STAGES[p.stage - 1].r * m.f * 0.35;
+    const soft = sizeOf(p.stage) * m.f * 0.35;
     const yb = cy + R + soft / 2 - (2 * R + soft) * u;
     const box = layerBox(cx, cy, R * 1.5); // ぷるぷるで網目が広がっても入る範囲
     if (!box) return;
@@ -554,7 +562,7 @@ window.Game = (() => {
     const paintNew = lg => drawBody(lg, p, now, 1, false, true);
     if (u > 0) withLayer(box, paintNew, 'destination-in', cut(true));
     // 前の写真。新しい大きさに合わせて広げ、場所を確保するあいだにあらわれる
-    const oldZoom = (STAGES[p.stage - 1].r / STAGES[m.old.stage - 1].r) * m.f;
+    const oldZoom = (sizeOf(p.stage) / sizeOf(m.old.stage)) * m.f;
     const paintOld = lg => drawPiece(lg, m.old, cx, cy, p.angle, Math.min(1, m.g * 1.2), oldZoom, 1, 1, false);
     if (u < 1) withLayer(box, paintOld, 'destination-in', cut(false));
     // 境目を光の帯にする（形の中だけ。光が下から上へ走る）
@@ -629,11 +637,11 @@ window.Game = (() => {
     for (const o of [...pieces]) {
       if (!o.ojama || o.merging) continue;
       const touched = o.touch && (o.touch.has(a) || o.touch.has(b));
-      const or = STAGES[o.stage - 1].r;
+      const or = sizeOf(o.stage);
       if (!touched && Math.hypot(o.position.x - x, o.position.y - y) > r + or + OJAMA_POP_MARGIN) continue;
       removePiece(o);
       addBurst(o.position.x, o.position.y, OJAMA_COLOR, 18 + o.stage * 3, now);
-      addSpark(o.position.x, o.position.y, '#ffd23f', now, STAGES[o.stage - 1].r, takeWhite(now));
+      addSpark(o.position.x, o.position.y, '#ffd23f', now, sizeOf(o.stage), takeWhite(now));
       const pts = ojamaPoints(o.stage, byStage);
       updateScore(pts, 'ojama');
       addText(o.position.x, o.position.y - 10, 'バイバイ！', now, 14 + o.stage);
@@ -653,7 +661,7 @@ window.Game = (() => {
       if (n >= OJAMA_MAX) { nextOjamaAt = simTime + 5000; return; } // 多すぎるときは少し待つ
       const spec = makeOjamaSpec(OJAMA_START_LEVEL);
       const sh = shapeFor(spec.img, spec.stage);
-      const r = STAGES[spec.stage - 1].r;
+      const r = sizeOf(spec.stage);
       const left = sh ? -sh.minX : r, right = sh ? sh.maxX : r;
       const x = WALL + left + Math.random() * (W - WALL * 2 - left - right);
       ojamaWarn = { spec, x, at: simTime + OJAMA_WARN_MS };
@@ -746,7 +754,7 @@ window.Game = (() => {
       const dx = p.position.x - x, dy = p.position.y - y;
       const d = Math.hypot(dx, dy);
       if (d >= radius || d < 1) continue;
-      const nx = dx / d, ny = dy / d, amt = 3 * power * (1 - d / radius) * (1.5 - p.stage * 0.17);
+      const nx = dx / d, ny = dy / d, amt = 3 * power * (1 - d / radius) * (1.5 - Math.min(p.stage, MAX_STAGE) * 0.17);
       SoftBody.kick(p, (ux, uy, w) => {
         const facing = Math.max(0, -(ux * nx + uy * ny)); // 衝撃の来た側ほど強く押される
         return [nx * amt * w * facing, ny * amt * w * facing];
@@ -841,10 +849,10 @@ window.Game = (() => {
   // 構える高さ。大きいブロック（段階4）は上が画面からはみ出さないよう少し下げる
   function holdY(spec) {
     const sh = shapeFor(spec.img, spec.stage);
-    return Math.max(DROP_Y, (sh ? sh.ext : STAGES[spec.stage - 1].r) + 4);
+    return Math.max(DROP_Y, (sh ? sh.ext : sizeOf(spec.stage)) + 4);
   }
   function clampAim(x) {
-    const r = STAGES[current.stage - 1].r;
+    const r = sizeOf(current.stage);
     const sh = shapeFor(current.img, current.stage);
     const left = sh ? -sh.minX : r, right = sh ? sh.maxX : r;
     return Math.max(WALL + left, Math.min(W - WALL - right, x));
@@ -911,7 +919,7 @@ window.Game = (() => {
   // ---- 描画 ----
   // badges: 配列を渡すと、バッジをその場で描かずに積んでおく（あとでまとめて一番上に描く）
   function drawPiece(g, spec, x, y, angle = 0, alpha = 1, zoom = 1, sx = 1, sy = 1, badges = null) {
-    const { r } = STAGES[spec.stage - 1];
+    const r = sizeOf(spec.stage);
     const color = spec.ojama ? OJAMA_COLOR : STAGES[spec.stage - 1].color;
     g.save();
     g.globalAlpha = alpha;
@@ -979,7 +987,7 @@ window.Game = (() => {
     const key = ojama ? 'o' + stage : stage;
     let sp = plainSprites.get(key);
     if (sp) return sp;
-    const { r } = STAGES[stage - 1];
+    const r = sizeOf(stage);
     const px = scale * dpr, pad = 2;
     const c = document.createElement('canvas');
     c.width = c.height = Math.ceil((r + pad) * 2 * px);
@@ -1004,7 +1012,7 @@ window.Game = (() => {
     const zoom = p.morph ? p.morph.f : popZoom(p, now);
     if (p.mesh.active && jellyPower()) {
       // 揺れている間だけ網目でゆがめて描く（止まっているときは軽い普通の描き方）
-      const x = p.position.x + shake, y = p.position.y, r = STAGES[p.stage - 1].r;
+      const x = p.position.x + shake, y = p.position.y, r = sizeOf(p.stage);
       g.globalAlpha = alpha;
       SoftBody.draw(g, p, p.img ? spriteFor(p.img, p.stage, p.ojama) : plainSprite(p.stage, p.ojama), x, y, zoom, sx, sy, y + r * zoom, scale * dpr, peek);
       g.globalAlpha = 1;
@@ -1131,7 +1139,7 @@ window.Game = (() => {
   // ゲームオーバーの原因になったピースを赤い丸で囲む
   function drawCulprit(now) {
     if (!pieces.has(culprit)) return;
-    const { x, y } = culprit.position, r = STAGES[culprit.stage - 1].r;
+    const { x, y } = culprit.position, r = sizeOf(culprit.stage);
     ctx.save();
     ctx.strokeStyle = '#e63946';
     ctx.lineWidth = 4 + Math.sin(now / 150) * 1.5;
@@ -1262,7 +1270,7 @@ window.Game = (() => {
     nextCtx.clearRect(0, 0, 36, 36);
     nextCtx.translate(18, 18);
     const nsh = shapeFor(next.img, next.stage);
-    const nk = 16 / (nsh ? nsh.ext : STAGES[next.stage - 1].r);
+    const nk = 16 / (nsh ? nsh.ext : sizeOf(next.stage));
     nextCtx.scale(nk, nk);
     drawPiece(nextCtx, next, 0, 0);
   }
